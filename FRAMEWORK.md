@@ -11,6 +11,7 @@ The agreed sequence is:
 | Component | Status | Responsibility |
 |---|---|---|
 | 1. Static building physics knowledge graph | Implemented and verified on the five-zone building | Provide traceable physical facts and topology for reasoning |
+| 1.1. Formal physical ontology validation | Implemented and verified | Validate the project-specific physical ontology using SHACL alongside the standard Brick ontology |
 | 2. Context-driven KG retrieval and hypothesis generation | Planned | Extract condition-relevant spatial and equipment paths; generate falsifiable hypotheses |
 | 3. Operational evidence extraction and hypothesis verification | Planned | Align applied actions and observed transitions, compute evidence and compare predictions |
 | 4. Discrepancy diagnosis, refined inference and hypothesis registry | Planned | Track competing explanations, evidence, uncertainty and revised hypotheses |
@@ -98,8 +99,9 @@ The new graph retains the useful original Brick equipment and point identifiers 
 | `src/thermollm/kg_geometry.py` | Geometry normalization, area, centroid, surface normal, bearing and tilt |
 | `src/thermollm/kg_builder.py` | Automated epJSON extraction, physical graph construction, optional Brick mapping, climate headers and source provenance |
 | `src/thermollm/kg_ontology.ttl` | Local physical ontology and units |
-| `src/thermollm/kg_validator.py` | Coverage, geometry and relationship validation; optional official Brick SHACL validation of data instances |
-| `tests/test_kg_component.py` | Geometry and actual-model regression checks |
+| `src/thermollm/kg_physics_shapes.ttl` | Versioned project SHACL constraints for physical graph structure, values and relationships |
+| `src/thermollm/kg_validator.py` | Coverage and physical consistency checks, mandatory custom physics SHACL in the CLI, optional official Brick SHACL of building data instances |
+| `tests/test_kg_component.py` | Geometry, actual-model regression, SHACL conformance, and deliberately corrupted graph checks |
 | `requirements-kg.txt` | Reproducible standalone KG dependencies |
 | `FRAMEWORK.md` | Living research methodology, code responsibilities, limitations and verification record |
 
@@ -128,7 +130,67 @@ python src/thermollm/kg_validator.py "$D/buildings/5ZoneAutoDXVAVnw_physics.ttl"
 
 To include this result directly in a newly generated validation report, add `--brick-ontology "$BRICK"` to the builder command.
 
-The generated graph has passed source coverage and numerical checks on the actual five-zone model, and official Brick 1.4 SHACL validation with RDFS inference and building-data instance focus. The validator initially identified legacy mapping violations, which were corrected in the generated graph. The final result is conformant. Seven regression checks cover geometry, coordinate transforms, whole-model coverage, SPACE2-1 geometry and adjacency, weather separation, serialization, and operation without the legacy Brick mapping. In the workspace only the eight weather header lines were materialized from the repository for this test; the full EPWs already in GitHub are the normal builder input. As the implementation exclusively reads those headers, the calculations use the same inputs as the full EPWs. See the validation JSON for graph counts.
+The generated graph has passed source coverage and numerical checks on the actual five-zone model, official Brick 1.4 SHACL validation with RDFS inference and building-data instance focus, and the custom physics SHACL profile described below. The validator initially identified legacy mapping violations, which were corrected in the generated graph. The final result is conformant. The ten regression checks cover geometry, coordinate transforms, whole-model coverage, SPACE2-1 geometry and adjacency, weather separation, serialization, operation without the legacy Brick mapping, custom ontology validation on generated and saved graphs, rejection of corrupted graph data, and malformed numeric literals. In the workspace only the eight weather header lines were materialized from the repository for this test; the full EPWs already in GitHub are the normal builder input. As the implementation exclusively reads those headers, the calculations use the same inputs as the full EPWs. See the validation JSON for graph counts.
+
+### Component 1.1. Formal validation of the physical ontology extension
+
+#### Why two SHACL profiles are required
+
+Brick defines standard building metadata and uses Shapes Constraint Language (SHACL), a W3C standard for validating RDF graphs. Brick's official shapes validate the Brick concepts that they constrain. Project-specific physical classes and properties, such as a directional view of a thermal interface, are outside the standard Brick vocabulary. Consequently, passing the official Brick validation alone does not establish that these additional facts conform to our physical schema.
+
+We define a separate, versioned SHACL profile in `src/thermollm/kg_physics_shapes.ttl`. The ontology file (`kg_ontology.ttl`) declares the vocabulary and meaning of the physical classes/properties; the shapes file declares the machine-checkable requirements for instances of those classes. Keeping both artifacts separate allows the physics schema to evolve without changing Brick or hard-coding its rules into the converter.
+
+#### Validation pipeline
+
+1. The deterministic builder extracts source facts and derived geometric values from the epJSON and static EPW headers, using the optional existing Brick point/equipment mapping.
+2. `validate_graph()` checks source object coverage, material references, reciprocal interfaces and physical consistency in Python. Invalid numerical literals are reported rather than causing uncontrolled float-conversion errors.
+3. `validate_physics()` loads the custom shape graph, validates its own syntax/structure using Meta-SHACL, and then applies its SHACL Core and SPARQL constraints to the data graph using pySHACL 0.40.2. No inference is required because the converter explicitly assigns the necessary physical and Brick types.
+4. If requested, `validate_brick()` applies the official versioned Brick 1.4 shapes using RDFS inference and a focus restricted to building-data instances. This avoids treating imported ontology definitions as physical building entities.
+5. The builder writes the validation report and exits with a nonzero status if a required validation fails. It serializes the generated KG only after the requested validation stages pass. The standalone validator can repeat the checks against an already saved TTL file.
+
+This checks the same KG that is later intended for retrieval. The shape definitions are not part of the controller prompt or a source of time-series data.
+
+#### What the custom SHACL profile checks
+
+The profile has 17 targeted node shapes, with reusable helper shapes for finite numeric values, positive quantities, bounded fractions, angles and calendar months. Core constraints specify required properties, cardinality, datatypes, numerical ranges, and valid target classes. SPARQL constraints specify consistency across related graph nodes.
+
+| Validation group | Constraints and examples |
+|---|---|
+| Source file and model objects | Require the model SHA-256 and source object name/type; link model objects to a typed source file; reject dangling or incorrectly typed model references. |
+| Surface geometry | Require positive surface area, numeric coordinates, outward normal components, tilt and the vertex literal. Check unit normal length, azimuth range from 0° inclusive to 360° exclusive, and the presence of azimuth for inclined surfaces. Horizontal surfaces omit azimuth. |
+| Envelope and apertures | Check exactly one owning zone and valid construction reference; require a window/door to have exactly one host surface in the same zone; reconcile gross, opaque and aperture areas; check the aperture sum against linked areas and multipliers. Outdoor/ground surfaces reference a physical environmental boundary. |
+| Zone geometry and adjacency | Validate optional numeric zone descriptors; require derived area, centroid and elevation bounds for zones with floor surfaces. Check elevation order and that adjacency is reciprocal and backed by a thermal interface. |
+| Construction and material | Require a construction to contain layer nodes, one valid material per layer, unique contiguous layer indices starting at one. Check positive thickness/conductivity/density/specific heat/resistance where supplied, fractional optical properties, and required fields for solid Material or NoMass/AirGap records. |
+| Thermal interfaces | Require exactly two distinct surfaces and zones, reciprocal paired-surface references, matching shared area, opposing normals and two directional views. |
+| Directional adjacency | Verify distinct source and neighbour zones, ownership of the associated surface, consistency with the interface, matching surface angles and the corresponding reverse view. |
+| Weather metadata | Validate geographic coordinates, UTC offset, filename and header hash; where climate design metadata is declared, require the associated fields, valid calendar months, nonnegative daily range and physically consistent paired dry/wet bulb values. |
+| HVAC airflow references | Require inlet/outlet and air-loop connection links to reference typed AirNode resources; weather options reference typed WeatherLocation resources. |
+
+For example, the shared wall SB21 belonging to SPACE2-1 and its reciprocal wall SB12 belonging to SPACE1-1 must describe the same interface. SHACL requires the two zones and two surfaces to agree with the directional records. If the reverse surface reference is missing, the shape reports an explicit violation even when the graph is still syntactically valid RDF.
+
+Numerical consistency checks allow a small tolerance for Turtle serialization of floating-point quantities (e.g., relative area tolerance of 2e-6 plus an absolute floor of 1e-5 m²). The profile assumes the automated epJSON graph format. Some physical inputs are deliberately optional or conditionally required, because different EnergyPlus material types provide different parameters; it does not manufacture missing thermal mass or airflow capacity.
+
+#### Validation evidence and reproduction
+
+The committed five-zone graph contains 7,306 RDF triples and has passed both SHACL profiles. The shape graph itself passes Meta-SHACL, and the custom data validation produces zero results/violations. The graph rebuilt from the same inputs is byte-identical to the committed TTL in this environment. Ten regression tests pass, including explicit negative cases. The tests copy and corrupt real graph instances (e.g., negative area, invalid azimuth, aperture-area mismatch, missing reverse wall link, self-adjacency, duplicate layer index, invalid material/air-node targets, nonnumeric material density, invalid weather latitude/wet bulb/month, nonfinite centroid and missing source provenance). A failed data instance is expected to be identified by the corresponding constraint. Tests do not modify the original KG.
+
+The JSON report records the graph SHA-256, shape version and SHA-256, number of targeted shapes, Meta-SHACL result, custom SHACL conformance and result count, optional official Brick conformance and ontology SHA-256, source coverage counts and Python errors/warnings. Hashes allow collaborators to identify the exact files used. Full existing graph validation can be reproduced by running:
+
+```bash
+D=environment/sinergym-source/sinergym/data
+BRICK=$(python -c 'import importlib.util,pathlib; print(pathlib.Path(importlib.util.find_spec("brickschema").origin).parent / "ontologies/1.4/Brick.ttl")')
+python src/thermollm/kg_validator.py "$D/buildings/5ZoneAutoDXVAVnw_physics.ttl" \
+  --brick-ontology "$BRICK"
+python -m unittest discover -s tests -p test_kg_component.py -v
+```
+
+The validator always applies the physics SHACL profile. Omitting `--brick-ontology` explicitly skips the official Brick check, and the report records it as not run. To regenerate the complete persisted report with the builder and both profiles, use the builder command above with `--brick-ontology "$BRICK"`. A standalone validator report checks the saved graph; the builder report additionally checks coverage against the source epJSON object records.
+
+#### What this establishes for the paper
+
+The converted graph conforms to the tested Brick 1.4 constraints and the separately defined ThermoLLM physical SHACL profile. The appropriate claim is **a physics-enriched Brick-based knowledge graph with formal schema validation and source consistency checks**. The custom extension is a project ontology, not an official Brick ontology extension approved by Brick maintainers. The graph construction itself is deterministic; LLM assistance during software development is not an LLM-based graph generation method.
+
+Passing SHACL does not demonstrate that the source building model accurately describes a real physical building, prove that every physical feature possible in EnergyPlus is represented, establish thermal causality, determine thermal coefficients, or predict HVAC action outcomes. Computed geometry and source provenance are separate from the validation of physical schema consistency. A future real-building import profile will need to accommodate incomplete metadata without interpreting missing facts as zero. Cross-building and real-building evaluation remain separate research tasks.
 
 ### Real-building deployment
 
@@ -152,6 +214,8 @@ The purpose of the graph is to enable reproducible, queryable physical paths and
 - EnergyPlus 24.1 Auxiliary Programs (EPW design conditions): https://energyplus.net/assets/nrel_custom/pdfs/pdfs_v24.1.0/AuxiliaryPrograms.pdf
 - Brick relationships: https://docs.brickschema.org/brick/relationships
 - Extending Brick: https://docs.brickschema.org/extra/extending.html
+- Brick custom SHACL shapes: https://docs.brickschema.org/extra/custom-shapes.html
+- W3C SHACL recommendation: https://www.w3.org/TR/shacl/
 
 ## Change log
 
@@ -160,3 +224,11 @@ The purpose of the graph is to enable reproducible, queryable physical paths and
 - Generated the new five-zone graph and validation report with 14 climate options.
 - Added installation and reproducibility instructions and linked this document from README.
 - No new LLM prompts or runtime control behavior are implemented in this commit. Next: agree on retrieval rules and hypothesis-generation schema, then integrate them with the new graph.
+
+### Component 1.1
+- Added `kg_physics_shapes.ttl` with 17 targeted node shapes and reusable helper constraints to validate the physical ontology.
+- Integrated mandatory custom Meta-SHACL and data validation into the builder and standalone validator, while retaining optional official Brick 1.4 validation.
+- Expanded `test_kg_component.py` with positive and corrupted-data validation cases; made malformed numeric data produce a readable validation error.
+- Updated `requirements-kg.txt` to identify pySHACL as required for the custom profile and brickschema as the source of the optional official ontology.
+- Regenerated the validation report with both conformance results and artifact hashes; confirmed the five-zone graph itself is unchanged.
+- Next component: condition-aware graph retrieval, based on the validated static graph. No runtime LLM or control changes were made.

@@ -611,10 +611,11 @@ def main():
     builder=Builder(args.epjson,args.base_ttl)
     graph=builder.build(args.weather_dir)
     if __package__:
-        from .kg_validator import validate_graph, validate_brick
+        from .kg_validator import validate_graph, validate_physics, validate_brick
     else:
-        from kg_validator import validate_graph, validate_brick
+        from kg_validator import validate_graph, validate_physics, validate_brick
     report=validate_graph(graph,builder)
+    validate_physics(graph,report)
     if args.brick_ontology:
         validate_brick(graph,args.brick_ontology,report)
     args.report.parent.mkdir(parents=True,exist_ok=True)
@@ -623,6 +624,8 @@ def main():
         raise SystemExit("Validation failed; see "+str(args.report))
     args.output.parent.mkdir(parents=True,exist_ok=True)
     graph.serialize(args.output,format="turtle")
+    report["graph_sha256"]=hashlib.sha256(args.output.read_bytes()).hexdigest()
+    args.report.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
     print(json.dumps(report,indent=2))
 
 

@@ -1,13 +1,15 @@
-"""Validate model coverage and physical graph invariants; optional Brick SHACL validation."""
+"""Validate source coverage, physics SHACL constraints and optional Brick SHACL."""
 from __future__ import annotations
 
 import argparse
 import json
+import hashlib
+import math
 from collections import Counter
 from pathlib import Path
 
 from rdflib import Graph, Literal
-from rdflib.namespace import RDF, RDFS
+from rdflib.namespace import RDF, RDFS, SH, OWL
 
 if __package__:
     from .kg_builder import BRICK, PHY
@@ -15,10 +17,27 @@ else:
     from kg_builder import BRICK, PHY
 
 
+PHYSICS_SHAPES = Path(__file__).with_name("kg_physics_shapes.ttl")
+
+
 def validate_graph(graph, builder=None):
     errors=[]
     warnings=list(builder.warnings) if builder else []
     counts={}
+    def numeric(node, predicate):
+        value = graph.value(node, predicate)
+        if value is None:
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            errors.append(f"{node}: nonnumeric value for {predicate}")
+            return None
+        if not math.isfinite(number):
+            errors.append(f"{node}: nonfinite value for {predicate}")
+            return None
+        return number
+
     for cls in (BRICK.HVAC_Zone, PHY.Surface, PHY.Aperture, PHY.ShadingSurface,
                 PHY.Construction, PHY.Material, PHY.ConstructionLayer,
                 PHY.ThermalInterface, PHY.DirectionalAdjacency, PHY.WeatherLocation, PHY.AirNode):
@@ -28,12 +47,12 @@ def validate_graph(graph, builder=None):
                   PHY.boundaryCondition,PHY.verticesJSON):
             if graph.value(n,p) is None:
                 errors.append(f"{n}: missing {p}")
-        area=graph.value(n,PHY.areaM2)
-        if area is not None and float(area)<=0:
+        area=numeric(n,PHY.areaM2)
+        if area is not None and area<=0:
             errors.append(f"{n}: non-positive area")
-        ap=graph.value(n,PHY.apertureAreaM2)
-        opaque=graph.value(n,PHY.opaqueAreaM2)
-        if None not in (area,ap,opaque) and abs(float(area)-float(ap)-float(opaque))>1e-5:
+        ap=numeric(n,PHY.apertureAreaM2)
+        opaque=numeric(n,PHY.opaqueAreaM2)
+        if None not in (area,ap,opaque) and abs(area-ap-opaque)>1e-5 + 2e-6*abs(area):
             errors.append(f"{n}: aperture and opaque areas do not reconcile")
     for n in graph.subjects(RDF.type,PHY.Aperture):
         if len(set(graph.subjects(PHY.hasAperture,n)))!=1 or graph.value(n,PHY.hasConstruction) is None:
@@ -75,8 +94,53 @@ def validate_graph(graph, builder=None):
                       "Missing construction","Surface ","Aperture ")))
     return {"valid":not errors,"triples":len(graph),"counts":counts,
             "errors":errors,"warnings":warnings,
+            "physics_shacl":"not run; call validate_physics",
             "brick_shacl":"not run; use --brick-ontology with a local Brick release",
-            "validation_scope":"RDF source coverage, references, geometry, interfaces and weather metadata; not thermal model calibration."}
+            "validation_scope":"RDF coverage and static physical consistency; physics SHACL and Brick SHACL reported separately. No thermal model calibration or control-performance validation."}
+
+
+def validate_physics(graph, report, shapes_path=PHYSICS_SHAPES):
+    """Validate explicit physical data against our versioned SHACL profile.
+
+    Meta-SHACL checks the shape definitions first. No ontology inference is
+    necessary here because the converter assigns the relevant types explicitly.
+    The original data graph is not modified by validation.
+    """
+    from pyshacl import validate, __version__ as shacl_version
+    shapes_path = Path(shapes_path)
+    shapes = Graph().parse(shapes_path, format="turtle")
+    conforms, result_graph, details = validate(
+        graph, shacl_graph=shapes, inference="none", advanced=True,
+        meta_shacl=True, inplace=False,
+    )
+    if isinstance(result_graph, Graph):
+        results = set(result_graph.subjects(RDF.type, SH.ValidationResult))
+        severity = Counter(str(result_graph.value(n, SH.resultSeverity)).rsplit("#", 1)[-1]
+                           for n in results)
+        result_count = len(results)
+    else:
+        # pySHACL also returns a validation failure object for malformed constraints.
+        severity = {}
+        result_count = None
+    targets = set()
+    for predicate in (SH.targetClass, SH.targetSubjectsOf, SH.targetObjectsOf, SH.targetNode):
+        targets.update(shapes.subjects(predicate))
+    ontology = next(iter(shapes.subjects(RDF.type, OWL.Ontology)), None)
+    report["physics_shacl"] = {
+        "conforms": bool(conforms),
+        "profile": "ThermoLLM generated EnergyPlus physics graph",
+        "shapes_file": shapes_path.name,
+        "shape_version": str(shapes.value(ontology, OWL.versionInfo)) if ontology else None,
+        "shapes_sha256": hashlib.sha256(shapes_path.read_bytes()).hexdigest(),
+        "targeted_node_shapes": len(targets),
+        "meta_shacl": "passed",
+        "validator": f"pySHACL {shacl_version}",
+        "result_count": result_count,
+        "results_by_severity": dict(severity),
+        "details": str(details),
+    }
+    report["valid"] = report["valid"] and bool(conforms)
+    return report
 
 
 def validate_brick(graph, ontology_path, report):
@@ -89,7 +153,9 @@ def validate_brick(graph, ontology_path, report):
            and not str(n).startswith(str(PHY)) and not str(n).startswith("urn:sinergym-brick-ext#")]
     conforms,_,details=validate(graph, shacl_graph=brick, ont_graph=brick,
                                inference="rdfs",advanced=True,focus_nodes=focus)
-    report["brick_shacl"]={"conforms":bool(conforms),"details":details}
+    report["brick_shacl"]={"conforms":bool(conforms),"details":details,
+                          "ontology": f"Brick ({Path(ontology_path).parent.name}); data instance focus, RDFS inference",
+                          "ontology_sha256": hashlib.sha256(Path(ontology_path).read_bytes()).hexdigest()}
     report["valid"]=report["valid"] and bool(conforms)
     return report
 
@@ -101,6 +167,8 @@ def main():
     args=p.parse_args()
     graph=Graph().parse(args.graph,format="turtle")
     report=validate_graph(graph)
+    report["graph_sha256"]=hashlib.sha256(args.graph.read_bytes()).hexdigest()
+    validate_physics(graph, report)
     if args.brick_ontology:
         validate_brick(graph, args.brick_ontology, report)
     if args.report:

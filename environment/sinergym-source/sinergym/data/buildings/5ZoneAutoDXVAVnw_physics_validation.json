@@ -2,7 +2,8 @@
   "brick_shacl": {
     "conforms": true,
     "details": "Validation Report\nConforms: True\n",
-    "ontology": "Brick 1.4 (brickschema 0.9.0); data instance focus, RDFS inference"
+    "ontology": "Brick (1.4); data instance focus, RDFS inference",
+    "ontology_sha256": "f4392ed9d72abd2e33969d32dd6a8559b0df5466161c77a513c93e6e50fdbea9"
   },
   "counts": {
     "AirNode": 29,
@@ -18,8 +19,22 @@
     "WeatherLocation": 14
   },
   "errors": [],
+  "graph_sha256": "1cf8c91fb558f097b44f6c8a945a71639c38a86d37f714e0e5a8432b737b1839",
+  "physics_shacl": {
+    "conforms": true,
+    "details": "Validation Report\nConforms: True\n",
+    "meta_shacl": "passed",
+    "profile": "ThermoLLM generated EnergyPlus physics graph",
+    "result_count": 0,
+    "results_by_severity": {},
+    "shape_version": "1.0",
+    "shapes_file": "kg_physics_shapes.ttl",
+    "shapes_sha256": "b2551f213abac8979cb9244024003b97eb4983c77690809cf6870a30b8ee8cb8",
+    "targeted_node_shapes": 17,
+    "validator": "pySHACL 0.40.2"
+  },
   "triples": 7306,
   "valid": true,
-  "validation_scope": "RDF source coverage, references, geometry, interfaces and weather metadata; not thermal model calibration.",
+  "validation_scope": "RDF coverage and static physical consistency; physics SHACL and Brick SHACL reported separately. No thermal model calibration or control-performance validation.",
   "warnings": []
 }

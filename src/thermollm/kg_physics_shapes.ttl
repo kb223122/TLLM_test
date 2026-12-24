@@ -1,0 +1,414 @@
+@prefix phys: <https://w3id.org/thermollm/physics#> .
+@prefix shape: <https://w3id.org/thermollm/shapes#> .
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ext: <urn:sinergym-brick-ext#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+<https://w3id.org/thermollm/shapes> a owl:Ontology ;
+    owl:versionInfo "1.0" ;
+    rdfs:label "ThermoLLM physical graph SHACL constraints" ;
+    rdfs:comment "Validation profile for automatically converted EnergyPlus building graphs. This is a project extension, not part of the official Brick standard. It checks represented facts and relationships, not thermal predictions." .
+
+# Numeric values are deliberately not restricted to one RDF numeric storage type.
+shape:Number a sh:NodeShape ;
+    sh:or ( [ sh:datatype xsd:double ] [ sh:datatype xsd:float ]
+            [ sh:datatype xsd:decimal ] [ sh:datatype xsd:integer ] ) ;
+    sh:not [ sh:pattern "^(NaN|[+-]?INF)$" ; sh:flags "i" ] ;
+    sh:message "Physical quantities must be finite RDF numbers." .
+
+shape:Positive a sh:NodeShape ;
+    sh:node shape:Number ; sh:minExclusive 0 .
+shape:NonNegative a sh:NodeShape ;
+    sh:node shape:Number ; sh:minInclusive 0 .
+shape:Fraction a sh:NodeShape ;
+    sh:node shape:Number ; sh:minInclusive 0 ; sh:maxInclusive 1 .
+shape:Azimuth a sh:NodeShape ;
+    sh:node shape:Number ; sh:minInclusive 0 ; sh:maxExclusive 360 .
+shape:Tilt a sh:NodeShape ;
+    sh:node shape:Number ; sh:minInclusive 0 ; sh:maxInclusive 180 .
+shape:NormalCoordinate a sh:NodeShape ;
+    sh:node shape:Number ; sh:minInclusive -1 ; sh:maxInclusive 1 .
+shape:Month a sh:NodeShape ;
+    sh:node shape:Number ; sh:minInclusive 1 ; sh:maxInclusive 12 ;
+    sh:sparql [
+        sh:message "Design month must be an integer calendar month." ;
+        sh:select "SELECT $this WHERE { FILTER ($this != FLOOR($this)) }"
+    ] .
+shape:NonEmptyString a sh:NodeShape ;
+    sh:datatype xsd:string ; sh:minLength 1 .
+
+shape:SourceFile a sh:NodeShape ;
+    sh:targetClass phys:SourceFile ;
+    sh:property [ sh:path phys:sha256 ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:string ; sh:pattern "^[0-9a-fA-F]{64}$" ] ;
+    sh:property [ sh:path phys:energyPlusVersion ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] .
+
+shape:ModelObject a sh:NodeShape ;
+    sh:targetClass phys:EnergyPlusObject ;
+    sh:property [ sh:path phys:objectType ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] ;
+    sh:property [ sh:path phys:sourceObjectName ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:nodeKind sh:IRI ; sh:class phys:SourceFile ] ;
+    sh:property [ sh:path phys:referencesObject ; sh:nodeKind sh:IRI ; sh:class phys:EnergyPlusObject ] .
+
+# Shared physical geometry. The builder computes geometry from the source vertices;
+# SHACL checks the literal is present and validates the individual scalar quantities.
+shape:Polygon a sh:NodeShape ;
+    sh:targetClass phys:Surface, phys:Aperture ;
+    sh:property [ sh:path phys:areaM2 ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:centroidX ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:centroidY ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:centroidZ ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:normalX ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NormalCoordinate ] ;
+    sh:property [ sh:path phys:normalY ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NormalCoordinate ] ;
+    sh:property [ sh:path phys:normalZ ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NormalCoordinate ] ;
+    sh:property [ sh:path phys:azimuthDeg ; sh:maxCount 1 ; sh:node shape:Azimuth ] ;
+    sh:property [ sh:path phys:tiltDeg ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Tilt ] ;
+    sh:property [ sh:path phys:verticesJSON ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] ;
+    sh:sparql [
+        sh:message "The surface normal must have unit length (within serialization tolerance)." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:normalX ?x ; phys:normalY ?y ; phys:normalZ ?z .
+                FILTER (ABS(?x*?x + ?y*?y + ?z*?z - 1) > 0.00001)
+            }
+        """
+    ] ;
+    sh:sparql [
+        sh:message "An inclined surface requires an azimuth; horizontal surfaces omit it." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:tiltDeg ?tilt .
+                FILTER ((?tilt > 0.000001 && ?tilt < 179.999999 &&
+                         NOT EXISTS { $this phys:azimuthDeg ?az }) ||
+                        ((?tilt <= 0.000001 || ?tilt >= 179.999999) &&
+                         EXISTS { $this phys:azimuthDeg ?az }))
+            }
+        """
+    ] .
+
+shape:Surface a sh:NodeShape ;
+    sh:targetClass phys:Surface ;
+    sh:property [ sh:path phys:belongsToZone ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:nodeKind sh:IRI ; sh:class brick:HVAC_Zone ] ;
+    sh:property [ sh:path [ sh:inversePath phys:hasSurface ] ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:equals phys:belongsToZone ] ;
+    sh:property [ sh:path phys:hasConstruction ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:nodeKind sh:IRI ; sh:class phys:Construction ] ;
+    sh:property [ sh:path phys:surfaceType ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] ;
+    sh:property [ sh:path phys:boundaryCondition ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] ;
+    sh:property [ sh:path phys:opaqueAreaM2 ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonNegative ] ;
+    sh:property [ sh:path phys:apertureAreaM2 ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonNegative ] ;
+    sh:property [ sh:path phys:hasAperture ; sh:nodeKind sh:IRI ; sh:class phys:Aperture ] ;
+    sh:property [ sh:path phys:pairedSurface ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class phys:Surface ] ;
+    sh:property [ sh:path phys:facesZone ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class brick:HVAC_Zone ] ;
+    sh:property [ sh:path phys:exchangesWith ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class phys:EnvironmentBoundary ] ;
+    sh:property [ sh:path phys:hasShadingSurface ; sh:nodeKind sh:IRI ; sh:class phys:ShadingSurface ] ;
+    sh:sparql [
+        sh:message "Gross surface area must equal opaque area plus aperture area within tolerance." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:areaM2 ?gross ; phys:opaqueAreaM2 ?opaque ; phys:apertureAreaM2 ?aperture .
+                FILTER (ABS(?gross - ?opaque - ?aperture) > 0.00001 + 0.000002 * ?gross)
+            }
+        """
+    ] ;
+    sh:sparql [
+        sh:message "Stored aperture area must equal the sum of the linked apertures' areas times their multipliers." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:apertureAreaM2 ?stated .
+                OPTIONAL {
+                    $this phys:hasAperture ?ap .
+                    ?ap phys:areaM2 ?area ; phys:surfaceMultiplier ?mult .
+                }
+            }
+            GROUP BY $this ?stated
+            HAVING (ABS(?stated - SUM(COALESCE(?area * ?mult, 0))) >
+                    0.00001 + 0.000002 * ?stated)
+        """
+    ] ;
+    sh:sparql [
+        sh:message "A surface boundary must have a reciprocal pair, a different neighbour zone, and exactly one shared interface." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:boundaryCondition ?bc ; phys:belongsToZone ?zone .
+                FILTER (LCASE(STR(?bc)) = "surface")
+                FILTER NOT EXISTS {
+                    $this phys:pairedSurface ?other ; phys:facesZone ?neighbor .
+                    ?other phys:pairedSurface $this ; phys:belongsToZone ?neighbor ; phys:facesZone ?zone .
+                    ?i a phys:ThermalInterface ; phys:hasBoundarySurface $this, ?other ; phys:connectsZone ?zone, ?neighbor .
+                    FILTER (?other != $this && ?zone != ?neighbor)
+                    FILTER NOT EXISTS { ?second a phys:ThermalInterface ; phys:hasBoundarySurface $this . FILTER (?second != ?i) }
+                }
+            }
+        """
+    ] ;
+    sh:sparql [
+        sh:message "Outdoor and ground surfaces must reference their environmental boundary." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:boundaryCondition ?bc .
+                FILTER (LCASE(STR(?bc)) = "outdoors" || STRSTARTS(LCASE(STR(?bc)), "ground"))
+                FILTER NOT EXISTS { $this phys:exchangesWith ?boundary . ?boundary a phys:EnvironmentBoundary }
+            }
+        """
+    ] .
+
+shape:Aperture a sh:NodeShape ;
+    sh:targetClass phys:Aperture ;
+    sh:property [ sh:path [ sh:inversePath phys:hasAperture ] ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:nodeKind sh:IRI ; sh:class phys:Surface ] ;
+    sh:property [ sh:path phys:belongsToZone ; sh:minCount 1 ; sh:maxCount 1 ; sh:class brick:HVAC_Zone ] ;
+    sh:property [ sh:path phys:hasConstruction ; sh:minCount 1 ; sh:maxCount 1 ; sh:class phys:Construction ] ;
+    sh:property [ sh:path phys:surfaceMultiplier ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:surfaceType ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] ;
+    sh:sparql [
+        sh:message "Aperture must belong to the same zone as its host surface and fit within gross area." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                ?parent phys:hasAperture $this ; phys:belongsToZone ?z ; phys:areaM2 ?gross .
+                $this phys:belongsToZone ?az ; phys:areaM2 ?area ; phys:surfaceMultiplier ?m .
+                FILTER (?z != ?az || ?area * ?m > ?gross + 0.00001)
+            }
+        """
+    ] .
+
+shape:ShadingSurface a sh:NodeShape ;
+    sh:targetClass phys:ShadingSurface ;
+    sh:property [ sh:path phys:areaM2 ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:verticesJSON ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] ;
+    sh:property [ sh:path phys:azimuthDeg ; sh:maxCount 1 ; sh:node shape:Azimuth ] ;
+    sh:property [ sh:path phys:tiltDeg ; sh:maxCount 1 ; sh:node shape:Tilt ] .
+
+shape:ZoneGeometry a sh:NodeShape ;
+    sh:targetSubjectsOf phys:hasSurface ;
+    sh:class brick:HVAC_Zone ;
+    sh:property [ sh:path phys:hasSurface ; sh:nodeKind sh:IRI ; sh:class phys:Surface ] ;
+    sh:property [ sh:path phys:floorAreaM2 ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:volumeM3 ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:ceilingHeightM ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:centroidX ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:centroidY ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:centroidZ ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:minimumElevationM ; sh:maxCount 1 ; sh:node shape:Number ; sh:lessThanOrEquals phys:maximumElevationM ] ;
+    sh:property [ sh:path phys:maximumElevationM ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:exteriorWallGrossAreaM2 ; sh:maxCount 1 ; sh:node shape:NonNegative ] ;
+    sh:property [ sh:path phys:exteriorApertureAreaM2 ; sh:maxCount 1 ; sh:node shape:NonNegative ] ;
+    sh:property [ sh:path phys:hasThermalInterface ; sh:class phys:ThermalInterface ] ;
+    sh:property [ sh:path ext:adjacentTo ; sh:class brick:HVAC_Zone ] ;
+    sh:sparql [
+        sh:message "A floor-bearing zone requires its derived floor area, centroid and elevation bounds." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT DISTINCT $this WHERE {
+                $this phys:hasSurface ?floor . ?floor phys:surfaceType ?type .
+                FILTER (LCASE(STR(?type)) = "floor")
+                FILTER NOT EXISTS {
+                    $this phys:floorAreaM2 ?area ; phys:centroidX ?x ; phys:centroidY ?y ;
+                          phys:centroidZ ?z ; phys:minimumElevationM ?low ; phys:maximumElevationM ?high .
+                }
+            }
+        """
+    ] ;
+    sh:sparql [
+        sh:message "Zone adjacency must be symmetric and supported by a shared thermal interface." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            PREFIX ext: <urn:sinergym-brick-ext#>
+            SELECT $this WHERE {
+                $this ext:adjacentTo ?neighbor .
+                FILTER ($this = ?neighbor || NOT EXISTS {
+                    ?neighbor ext:adjacentTo $this .
+                    ?interface a phys:ThermalInterface ; phys:connectsZone $this, ?neighbor .
+                })
+            }
+        """
+    ] .
+
+shape:Construction a sh:NodeShape ;
+    sh:targetClass phys:Construction ;
+    sh:property [ sh:path phys:hasLayer ; sh:minCount 1 ; sh:nodeKind sh:IRI ; sh:class phys:ConstructionLayer ] ;
+    sh:sparql [
+        sh:message "Construction layer indices must be unique and contiguous starting at 1." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:hasLayer ?layer . ?layer phys:layerIndex ?index .
+                FILTER (EXISTS { $this phys:hasLayer ?other . ?other phys:layerIndex ?index . FILTER (?other != ?layer) } ||
+                        (?index > 1 && NOT EXISTS { $this phys:hasLayer ?previous . ?previous phys:layerIndex ?p . FILTER (?p = ?index - 1) }))
+            }
+        """
+    ] .
+
+shape:ConstructionLayer a sh:NodeShape ;
+    sh:targetClass phys:ConstructionLayer ;
+    sh:property [ sh:path [ sh:inversePath phys:hasLayer ] ; sh:minCount 1 ; sh:maxCount 1 ; sh:class phys:Construction ] ;
+    sh:property [ sh:path phys:hasMaterial ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class phys:Material ] ;
+    sh:property [ sh:path phys:layerIndex ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ] .
+
+shape:Material a sh:NodeShape ;
+    sh:targetClass phys:Material ;
+    sh:property [ sh:path phys:thicknessM ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:conductivityWmK ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:densityKgM3 ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:specificHeatJKgK ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:nominalResistanceM2KW ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:solarTransmittance ; sh:maxCount 1 ; sh:node shape:Fraction ] ;
+    sh:property [ sh:path phys:solarAbsorptance ; sh:maxCount 1 ; sh:node shape:Fraction ] ;
+    sh:sparql [
+        sh:message "Solid Material records require thickness, conductivity, density and specific heat." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:objectType "Material" .
+                FILTER NOT EXISTS { $this phys:thicknessM ?t ; phys:conductivityWmK ?k ; phys:densityKgM3 ?d ; phys:specificHeatJKgK ?c }
+            }
+        """
+    ] ;
+    sh:sparql [
+        sh:message "NoMass and AirGap materials require nominal resistance; mass properties are not invented." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:objectType ?type .
+                FILTER (?type IN ("Material:NoMass", "Material:AirGap"))
+                FILTER NOT EXISTS { $this phys:nominalResistanceM2KW ?r }
+            }
+        """
+    ] .
+
+shape:ThermalInterface a sh:NodeShape ;
+    sh:targetClass phys:ThermalInterface ;
+    sh:property [ sh:path phys:areaM2 ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Positive ] ;
+    sh:property [ sh:path phys:hasBoundarySurface ; sh:minCount 2 ; sh:maxCount 2 ;
+                  sh:nodeKind sh:IRI ; sh:class phys:Surface ] ;
+    sh:property [ sh:path phys:connectsZone ; sh:minCount 2 ; sh:maxCount 2 ; sh:nodeKind sh:IRI ; sh:class brick:HVAC_Zone ] ;
+    sh:property [ sh:path [ sh:inversePath phys:hasThermalInterface ] ; sh:equals phys:connectsZone ] ;
+    sh:property [ sh:path [ sh:inversePath phys:viaInterface ] ; sh:minCount 2 ; sh:maxCount 2 ;
+                  sh:class phys:DirectionalAdjacency ] ;
+    sh:sparql [
+        sh:message "Both boundary surfaces must match the interface zones, areas and opposing normals." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT DISTINCT $this WHERE {
+                $this phys:hasBoundarySurface ?a, ?b ; phys:areaM2 ?shared .
+                FILTER (?a != ?b)
+                ?a phys:belongsToZone ?za ; phys:areaM2 ?aa ; phys:normalX ?ax ; phys:normalY ?ay ; phys:normalZ ?az .
+                ?b phys:belongsToZone ?zb ; phys:areaM2 ?ba ; phys:normalX ?bx ; phys:normalY ?by ; phys:normalZ ?bz .
+                FILTER (?za = ?zb || NOT EXISTS { $this phys:connectsZone ?za, ?zb } ||
+                        NOT EXISTS { ?a phys:pairedSurface ?b . ?b phys:pairedSurface ?a } ||
+                        ABS(?aa - ?shared) > 0.00001 + 0.000002 * ?aa ||
+                        ABS(?ba - ?shared) > 0.00001 + 0.000002 * ?ba ||
+                        ?ax*?bx + ?ay*?by + ?az*?bz > -0.999)
+            }
+        """
+    ] .
+
+shape:DirectionalAdjacency a sh:NodeShape ;
+    sh:targetClass phys:DirectionalAdjacency ;
+    sh:property [ sh:path phys:fromZone ; sh:minCount 1 ; sh:maxCount 1 ; sh:class brick:HVAC_Zone ; sh:disjoint phys:toZone ] ;
+    sh:property [ sh:path phys:toZone ; sh:minCount 1 ; sh:maxCount 1 ; sh:class brick:HVAC_Zone ] ;
+    sh:property [ sh:path phys:viaInterface ; sh:minCount 1 ; sh:maxCount 1 ; sh:class phys:ThermalInterface ] ;
+    sh:property [ sh:path phys:viaSurface ; sh:minCount 1 ; sh:maxCount 1 ; sh:class phys:Surface ] ;
+    sh:property [ sh:path phys:azimuthDeg ; sh:maxCount 1 ; sh:node shape:Azimuth ] ;
+    sh:property [ sh:path phys:tiltDeg ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Tilt ] ;
+    sh:property [ sh:path phys:neighbourCentroidBearingDeg ; sh:maxCount 1 ; sh:node shape:Azimuth ] ;
+    sh:property [ sh:path phys:neighbourElevationDifferenceM ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:sparql [
+        sh:message "Directional view must agree with surface ownership, interface membership, orientation and reverse view." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:fromZone ?from ; phys:toZone ?to ; phys:viaInterface ?i ;
+                      phys:viaSurface ?s ; phys:tiltDeg ?t .
+                FILTER NOT EXISTS {
+                    ?i phys:connectsZone ?from, ?to ; phys:hasBoundarySurface ?s, ?other .
+                    ?s phys:belongsToZone ?from ; phys:facesZone ?to ; phys:pairedSurface ?other ; phys:tiltDeg ?st .
+                    ?other phys:belongsToZone ?to .
+                    ?reverse a phys:DirectionalAdjacency ; phys:viaInterface ?i ; phys:viaSurface ?other ;
+                             phys:fromZone ?to ; phys:toZone ?from .
+                    FILTER (?reverse != $this && ABS(?st - ?t) <= 0.00001)
+                }
+            }
+        """
+    ] ;
+    sh:sparql [
+        sh:message "Directional azimuth must match the corresponding surface azimuth, including its absence." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:viaSurface ?s .
+                { $this phys:azimuthDeg ?az . FILTER NOT EXISTS { ?s phys:azimuthDeg ?saz . FILTER (ABS(?az - ?saz) <= 0.00001) } }
+                UNION
+                { ?s phys:azimuthDeg ?saz . FILTER NOT EXISTS { $this phys:azimuthDeg ?az . FILTER (ABS(?az - ?saz) <= 0.00001) } }
+            }
+        """
+    ] .
+
+shape:WeatherLocation a sh:NodeShape ;
+    sh:targetClass phys:WeatherLocation ;
+    sh:property [ sh:path phys:weatherFilename ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:pattern "[.]epw$" ] ;
+    sh:property [ sh:path phys:city ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] ;
+    sh:property [ sh:path phys:country ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:NonEmptyString ] ;
+    sh:property [ sh:path phys:latitudeDeg ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Number ; sh:minInclusive -90 ; sh:maxInclusive 90 ] ;
+    sh:property [ sh:path phys:longitudeDeg ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Number ; sh:minInclusive -180 ; sh:maxInclusive 180 ] ;
+    sh:property [ sh:path phys:utcOffsetHours ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Number ; sh:minInclusive -14 ; sh:maxInclusive 14 ] ;
+    sh:property [ sh:path phys:elevationM ; sh:minCount 1 ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:headerSha256 ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:pattern "^[0-9a-fA-F]{64}$" ] ;
+    sh:property [ sh:path phys:coldestDesignMonth ; sh:maxCount 1 ; sh:node shape:Month ] ;
+    sh:property [ sh:path phys:hottestDesignMonth ; sh:maxCount 1 ; sh:node shape:Month ] ;
+    sh:property [ sh:path phys:coolingDailyRangeC ; sh:maxCount 1 ; sh:node shape:NonNegative ] ;
+    sh:property [ sh:path phys:coolingDryBulb04C ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:coolingDryBulb1C ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:coolingDryBulb2C ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:property [ sh:path phys:coolingCoincidentWetBulb04C ; sh:maxCount 1 ; sh:node shape:Number ; sh:lessThanOrEquals phys:coolingDryBulb04C ] ;
+    sh:property [ sh:path phys:coolingCoincidentWetBulb1C ; sh:maxCount 1 ; sh:node shape:Number ; sh:lessThanOrEquals phys:coolingDryBulb1C ] ;
+    sh:property [ sh:path phys:coolingCoincidentWetBulb2C ; sh:maxCount 1 ; sh:node shape:Number ; sh:lessThanOrEquals phys:coolingDryBulb2C ] ;
+    sh:property [ sh:path phys:heatingDryBulb996C ; sh:maxCount 1 ; sh:node shape:Number ; sh:lessThanOrEquals phys:heatingDryBulb99C ] ;
+    sh:property [ sh:path phys:heatingDryBulb99C ; sh:maxCount 1 ; sh:node shape:Number ] ;
+    sh:sparql [
+        sh:message "Climate design data must be complete when a parsed climate design source is declared." ;
+        sh:select """
+            PREFIX phys: <https://w3id.org/thermollm/physics#>
+            SELECT $this WHERE {
+                $this phys:climateDesignSource ?source .
+                FILTER NOT EXISTS {
+                    $this phys:coldestDesignMonth ?cold ; phys:hottestDesignMonth ?hot ;
+                          phys:heatingDryBulb996C ?h996 ; phys:heatingDryBulb99C ?h99 ;
+                          phys:coolingDailyRangeC ?range ;
+                          phys:coolingDryBulb04C ?d04 ; phys:coolingCoincidentWetBulb04C ?w04 ;
+                          phys:coolingDryBulb1C ?d1 ; phys:coolingCoincidentWetBulb1C ?w1 ;
+                          phys:coolingDryBulb2C ?d2 ; phys:coolingCoincidentWetBulb2C ?w2 .
+                }
+            }
+        """
+    ] .
+
+shape:AirInletReference a sh:NodeShape ;
+    sh:targetSubjectsOf phys:hasAirInlet ;
+    sh:property [ sh:path phys:hasAirInlet ; sh:nodeKind sh:IRI ; sh:class phys:AirNode ] .
+shape:AirOutletReference a sh:NodeShape ;
+    sh:targetSubjectsOf phys:hasAirOutlet ;
+    sh:property [ sh:path phys:hasAirOutlet ; sh:nodeKind sh:IRI ; sh:class phys:AirNode ] .
+shape:AirLoopReferences a sh:NodeShape ;
+    sh:targetSubjectsOf phys:hasSupplySideInlet, phys:hasSupplySideOutlet, phys:hasDemandSideInlet, phys:hasDemandSideOutlet ;
+    sh:property [ sh:path phys:hasSupplySideInlet ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class phys:AirNode ] ;
+    sh:property [ sh:path phys:hasSupplySideOutlet ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class phys:AirNode ] ;
+    sh:property [ sh:path phys:hasDemandSideInlet ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class phys:AirNode ] ;
+    sh:property [ sh:path phys:hasDemandSideOutlet ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class phys:AirNode ] .
+shape:WeatherOptionReferences a sh:NodeShape ;
+    sh:targetSubjectsOf phys:hasWeatherOption ;
+    sh:property [ sh:path phys:hasWeatherOption ; sh:nodeKind sh:IRI ; sh:class phys:WeatherLocation ] .
