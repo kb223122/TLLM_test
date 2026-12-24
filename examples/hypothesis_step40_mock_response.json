@@ -1,0 +1,77 @@
+{
+  "hypotheses": [
+    {
+      "zone": "n_ca68e2c8e52a",
+      "categories": [
+        "solar",
+        "weather_location"
+      ],
+      "mechanism": "Morning beam exposure at the Arizona site may warm the exposed zone if cooling remains relaxed; realized gain depends on shading and airflow.",
+      "evidence": [
+        [
+          "n_daf4b8a17965",
+          "phys:azimuthDeg",
+          120.0
+        ],
+        [
+          "n_daf4b8a17965",
+          "phys:hasAperture",
+          "n_4f1f686fbddc"
+        ],
+        [
+          "n_349a26a2494e",
+          "phys:latitudeDeg",
+          32.17
+        ]
+      ],
+      "conditions": [
+        {
+          "metric": "direct_solar_radiation",
+          "zone": null,
+          "neighbor": null,
+          "statistic": "throughout",
+          "op": "ge",
+          "value": 500
+        },
+        {
+          "metric": "outdoor_minus_zone",
+          "zone": "n_ca68e2c8e52a",
+          "neighbor": null,
+          "statistic": "start",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "metric": "applied_csp",
+          "zone": "n_ca68e2c8e52a",
+          "neighbor": null,
+          "statistic": "throughout",
+          "op": "ge",
+          "value": 29
+        },
+        {
+          "metric": "occupancy",
+          "zone": "n_ca68e2c8e52a",
+          "neighbor": null,
+          "statistic": "change",
+          "op": "abs_le",
+          "value": 1
+        }
+      ],
+      "prediction": {
+        "metric": "temperature",
+        "zone": "n_ca68e2c8e52a",
+        "neighbor": null,
+        "direction": "increase",
+        "min_change": 0.2,
+        "horizon_steps": 2
+      },
+      "confounders": [
+        "Neighboring-zone conduction",
+        "Actual delivered HVAC cooling",
+        "Shading and diffuse radiation"
+      ],
+      "control_relevance": "If supported, anticipate warming under comparable conditions and avoid delayed cooling of an occupied zone."
+    }
+  ]
+}

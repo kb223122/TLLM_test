@@ -13,7 +13,7 @@ The agreed sequence is:
 | 1. Static building physics knowledge graph | Implemented and verified on the five-zone building | Provide traceable physical facts and topology for reasoning |
 | 1.1. Formal physical ontology validation | Implemented and verified | Validate the project-specific physical ontology using SHACL alongside the standard Brick ontology |
 | 2. Context-driven KG retrieval | Implemented and unit-tested on the five-zone graph | Extract and rank condition-relevant spatial and equipment paths |
-| 2.1. KG-grounded hypothesis generation and initial registry | Planned | Generate falsifiable, graph-linked hypotheses |
+| 2.1. KG-grounded hypothesis generation and initial registry | Implemented; tested with real retrieved context and mock LLM | Generate falsifiable, graph-linked conditional tests and persist them |
 | 3. Operational evidence extraction and hypothesis verification | Planned | Align applied actions and observed transitions, compute evidence and compare predictions |
 | 4. Discrepancy diagnosis, refined inference and hypothesis registry | Planned | Track competing explanations, evidence, uncertainty and revised hypotheses |
 | 5. Action-impact assessment and supervisory decision | Planned | Select a feasible control plan based on current evidence; execute first step and repeat |
@@ -295,6 +295,100 @@ Observed standalone result: 24 of 54 candidate packets selected, 1,817 of 7,306 
 
 A later experiment should compare history only, history plus equivalent flat static facts, history plus unranked KG, history plus condition-aware retrieval, and the full hypothesis/evidence framework under matched prompt instructions and model configuration. Assess path relevance and factual grounding as well as control outcomes, token usage and latency. A byte cap alone does not establish token efficiency; the compact prompt may still be large. Threshold sensitivity, exact shading effects, multiple buildings, missing sensor coverage and operational performance remain open. The retrieval priorities should not be represented as evidence of causal identification. Solar approximation uses the [NOAA general solar position calculations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF).
 
+## Component 2.1. KG-grounded hypothesis generation and initial registry
+
+### Research rationale and scope
+
+The frozen LLM converts retrieved physical relationships into compact, prospective, falsifiable hypotheses rather than treating the static graph as direct evidence of thermal behavior. The hypothesis generator is distinct from the later evidence verifier and control LLM. It receives **only** the current observation, active site/date/time, retrieved RDF facts/links, selected pathway signals, generation budget and previously registered test definitions for deduplication. It receives neither rolling history, future weather/occupancy, past verification outcomes, fitted coefficients, nor hidden simulator variables. A current hot zone can motivate a hypothesis but cannot validate it. Later components must evaluate independent observed transitions. No setpoints are chosen by this stage.
+
+The dedicated system prompt in `hypothesis_prompt.md` assigns the LLM the role of building-physics/HVAC research analyst, provides the energy/occupied-PMV objective, explains the input representation, explicitly instructs consideration of all eight categories and combined influences, limits the generated length and defines a machine-readable conditional test. One call batches requested zones. The model may return fewer or zero hypotheses when evidence is inadequate; we do not force a quota of low-quality hypotheses.
+
+### Files and responsibilities
+
+| File | Purpose |
+|---|---|
+| `src/thermollm/hypothesis_prompt.md` | Versioned concise system instructions; mechanism, evidence, conditions, prediction and control relevance contract |
+| `src/thermollm/hypothesis_schema.py` | Explicit categories, supported metrics and units, deterministic test validation, graph grounding, semantic test identifiers |
+| `src/thermollm/hypothesis_generator.py` | Regime-triggered planning, batch prompt construction, provider-neutral completion interface, OpenAI-compatible adapter, strict response parsing, audit |
+| `src/thermollm/hypothesis_registry.py` | Episode-scoped persistent JSON, append-only initial hypotheses, exact-test deduplication, atomic writes and generation event records |
+| `tests/test_hypothesis_component.py` | Regression tests against the actual five-zone retrieved graph; mock completion, error and scheduling tests |
+| `examples/hypothesis_step40_mock_response.json` | Hand-authored, explicitly mock LLM response using genuine graph IDs and facts from the 10:00 example; not a measured response or a real LLM output |
+
+No new dependency is required by the hypothesis code itself. The graph retrieval still uses Component 1 dependencies. The adapter can reuse the existing controller's OpenAI-compatible Chat Completions client and model configuration; the generic interface accepts another callable. No credentials are committed. Existing controller, baselines, KG, retrieval rules, simulation and action execution are unchanged.
+
+### Eight hypothesis categories
+
+- **Solar:** surface orientation, current radiation/incidence and shading geometry, apertures and optical material characteristics.
+- **Envelope:** indoor/outdoor differences and external boundaries/construction; ground temperature is not assumed equal to ambient.
+- **Thermal storage:** construction layers and materials as possible storage/lag mechanisms; no inferred numerical effective thermal mass.
+- **Interzone:** interface geometry, neighboring temperature differences and potential conductive influence; adjacency is not proof of realized heat transfer.
+- **Internal gains:** current occupancy, design lighting/equipment/people loads and competing disturbances.
+- **Air exchange:** wind, outdoor temperature and humidity, infiltration and ventilation paths; design rates are not delivered airflow.
+- **HVAC:** terminal, reheat, upstream shared equipment and zone sizing; active setpoints and damper observations are not delivered capacity.
+- **Weather/location:** site latitude/longitude, elevation, local standard time, season and climate design conditions plus current weather; must accompany another physical category and cite the active site. Geographic knowledge is not a forecast or a substitute for observations.
+
+Combined hypotheses may use up to three categories. All categories are considered by the prompt, not necessarily generated at every step. Each claimed physical category requires a selected pathway with mechanism-specific graph predicates; weather/location requires a genuine site property. This avoids an arbitrary entity reference masquerading as physical grounding. The validator checks citation fidelity and schema, not correctness of the LLM's thermodynamic interpretation.
+
+### Output contract and subsequent verification interface
+
+Each proposed object contains:
+
+| Field | Purpose |
+|---|---|
+| `zone`, `categories` | Stable controlled-zone ID and up to three mechanisms |
+| `mechanism` | Concise conditional physical explanation (maximum 220 characters) |
+| `evidence` | 2–8 exact retrieved triples [subject, predicate, object]; copied IDs and literal values, checked against RDF serialization |
+| `conditions` | 1–5 machine-readable eligibility guards using mapped metrics, zone/neighbor IDs, statistic, comparison and numeric bound |
+| `prediction` | One observable signed change (temperature, PMV, damper or aggregate system energy), positive test tolerance and fixed 1–8 step horizon |
+| `confounders` | 1–4 short competing influences, including unresolved disturbances and other zone/plant effects |
+| `control_relevance` | How empirical support could help later comfort/energy decisions, not an action recommendation |
+
+Conditions use `start`, `throughout`, or `change`, with ge/le/gt/lt and abs_le/abs_ge comparisons. Start is pre-action t, throughout is all readings from t through endpoint t+h, and change is the signed endpoint minus start. Applied HSP/CSP are actual logged actions over t..t+h-1, not the previous active setpoint or an unapplied proposal; throughout and change refer to this action interval. They are available only for controlled zones. Zone outcomes must refer to the target. System energy is global and carries no zone attribution. A neighbor temperature difference is defined neighbor minus zone and requires an actual graph adjacency and both mappings. Outdoor difference is outdoor minus zone. A hypothesis cannot use change/throughout of its own outcome or its derived temperature gap as an eligibility condition. Missing readings, occupied endpoints for PMV, action alignment, temporal guards and eligible-window selection will be implemented in Component 3. No current step is counted as supporting evidence.
+
+For a prediction of increase, the candidate test is observed endpoint delta >= tolerance; for decrease delta <= negative tolerance; for stable absolute delta <= tolerance. These numbers define an operational test, not a fitted thermal model. A horizon of two steps means 30 minutes. HVAC energy at observation t is the preceding interval and at t+h is the preceding interval ending there; this outcome is an endpoint interval comparison, not an integrated horizon energy forecast. Component 3 must implement this contract and appropriately handle inconclusive and conflicting observations, measurement resolution and confounding.
+
+### Generation strategy and registry persistence
+
+- At the first eligible step generate for all requested controlled zones with selected physical paths, in one batched call. Default maximum two proposals per zone, 15 per call, at most 12 retained per zone per episode. These are configurable design starting points rather than tuned experimental settings. A valid empty response is permitted.
+- Each zone has a discrete regime signature derived from current solar bands (100/500 W/m²), outdoor-zone gap bands (-3/+3°C), wind bands (3/7 m/s), occupancy presence, occupied PMV risk, damper bands (0.3/0.9), current thermostat trigger/deadband, illuminated surface IDs and available selected families. This uses current conditions, not inferred delivered HVAC mode or a forecast. At least four steps (one hour) must elapse since the zone's last attempt before a changed signature requests generation again. Unattempted zones are prioritized; failed calls become eligible to retry after four steps. Stable regimes reuse existing definitions. No same-step retry.
+- The generator validates the JSON envelope, exact keys, categories, evidence, telemetry mapping, scope, numeric bounds, horizon, condition/prediction compatibility, per-zone and total budgets. It rejects malformed output instead of silently inventing evidence. Valid objects from a partially invalid batch may be stored while failures are recorded. JSON duplicate keys/nonfinite constants are rejected. Missing physical paths are not forced.
+- The Python registry creates an ID from the canonical target zone, category set, conditions and prediction; equivalent reordered conditions and reworded explanations deduplicate. It preserves the original evidence and wording. Differently parameterized predicates and competing mechanism sets can still create distinct tests. No attempt is made to infer semantic equivalence of free text.
+- Each record stores exact cited RDF triples, stable ID-to-URI mapping, creation step/time, prompt and retrieval context hashes, model metadata, `unverified` status, zero support/contradiction/inconclusive counts, and empty operational evidence IDs. Generation events log requests, rejected/duplicate/accepted IDs, errors, latency, model token usage when available and response hash. Context and full response are not persisted automatically; the caller can log the supplied context and raw model exchange separately for reproducibility.
+- Registry scope must uniquely identify the building/episode/run; active site is bound on first attempt, and changing site/scope requires a new registry. Atomic JSON replacement protects against partial writes, assuming one writer per episode. Records are not silently evicted. Registry cap and regime change detection are engineering heuristics; a fuller refresh/retirement policy belongs to later diagnosis/refinement. Evidence counts are never changed by hypothesis generation.
+
+### Reproduce the mock 10:00 example without an API call
+
+Run from repo root:
+
+```python
+import json
+from pathlib import Path
+from src.thermollm.kg_retriever import KGContextRetriever
+from src.thermollm.hypothesis_registry import HypothesisRegistry
+from src.thermollm.hypothesis_generator import HypothesisGenerator
+
+kg = Path("environment/sinergym-source/sinergym/data/buildings/5ZoneAutoDXVAVnw_physics.ttl")
+observations = json.loads(Path("examples/retrieval_step40.json").read_text())
+retrieved = KGContextRetriever(kg).retrieve(
+    observations, "USA_AZ_Davis-Monthan.AFB.722745_TMY3.epw", "1991-06-01T10:00:00")
+mock_response = Path("examples/hypothesis_step40_mock_response.json").read_text()
+# Use a fresh, episode-specific path for independent tests.
+registry = HypothesisRegistry("/tmp/thermollm-example-hypotheses.json", "five-zone/AZ/example")
+generator = HypothesisGenerator(lambda messages: mock_response, registry)
+print(generator.run(retrieved, step=40))
+print(registry.records())
+```
+
+For actual frozen-model calls, replace the mock callable with `chat_completion_adapter(client, model, **model_kwargs)` from `hypothesis_generator.py`, using the controller's configured model/client and provider-compatible limits (e.g., `max_completion_tokens` for reasoning models). The adapter requests JSON mode; malformed/incomplete output is still rejected by local validation. Configure actual generation limits and track input/output token usage in experiments. Instantiate the retriever, generator and registry once per episode.
+
+The mock example predicts that, under strong direct solar persisting through the interval, outdoor air initially warmer than Zone 2, relaxed actual cooling setpoints and approximately unchanged occupancy, Zone 2 may warm by at least 0.2°C over 30 minutes. Its evidence cites the actual retrieved surface orientation, aperture relationship and Arizona site latitude. Shading, actual HVAC cooling and neighbor conduction are explicit competing influences. This is an illustrative test definition, not a confirmed physical effect. No EnergyPlus simulation or inference API was run for this example.
+
+### Research validity and next steps
+
+This component makes test creation and graph grounding inspectable and repeatable; it does not guarantee that the LLM generates useful or physically correct hypotheses. Structural checks do not establish causal importance, actual heat gains, thermal mass or achieved control improvement. We need to evaluate a live frozen model's output validity, coverage, test eligibility, reasoning quality, token/latency cost and independent historical support across buildings and weather conditions. Distinguish the contribution of retrieval, physical-context information, evidence verification and intervention-aware control with matched ablations. Hypothesis verification, diagnostic feedback, revision and closed-loop setpoint control are deliberately deferred.
+
+Run `python -m unittest discover -s tests -v`. The tests use the actual 7,306-triple source graph and mock LLM completions, including all seven physical pathway categories and active site evidence, false citations, invalid metrics/horizons, circular tests, duplicate messages/tests, cooldown/retry, budget, scope and persistence.
+
 ## Change log
 
 ### Component 1
@@ -316,3 +410,9 @@ A later experiment should compare history only, history plus equivalent flat sta
 - Added a reproducible 10:00 snapshot, standalone CLI/API and regression tests.
 - Documented the retrieval features, default thresholds, budget, audit output, real-building prerequisites and research limitations.
 - Next: discuss and implement KG-grounded hypothesis generation and the initial hypothesis registry. No LLM, memory, history verification, control or simulator code was changed.
+
+### Component 2.1
+- Added the eight-category hypothesis prompt, deterministic output contract, frozen-model adapter, condition-triggered generator and episode-specific persistent registry.
+- Added the graph-grounded 10:00 mock example and regression tests.
+- Kept the prior controller, KG and retrieval unchanged. No live LLM experiment, verification, diagnosis or action selection was implemented.
+- Next: align rolling operational transitions and evaluate eligible hypothesis tests (Component 3).
