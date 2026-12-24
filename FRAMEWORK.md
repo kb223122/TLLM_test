@@ -12,7 +12,8 @@ The agreed sequence is:
 |---|---|---|
 | 1. Static building physics knowledge graph | Implemented and verified on the five-zone building | Provide traceable physical facts and topology for reasoning |
 | 1.1. Formal physical ontology validation | Implemented and verified | Validate the project-specific physical ontology using SHACL alongside the standard Brick ontology |
-| 2. Context-driven KG retrieval and hypothesis generation | Planned | Extract condition-relevant spatial and equipment paths; generate falsifiable hypotheses |
+| 2. Context-driven KG retrieval | Implemented and unit-tested on the five-zone graph | Extract and rank condition-relevant spatial and equipment paths |
+| 2.1. KG-grounded hypothesis generation and initial registry | Planned | Generate falsifiable, graph-linked hypotheses |
 | 3. Operational evidence extraction and hypothesis verification | Planned | Align applied actions and observed transitions, compute evidence and compare predictions |
 | 4. Discrepancy diagnosis, refined inference and hypothesis registry | Planned | Track competing explanations, evidence, uncertainty and revised hypotheses |
 | 5. Action-impact assessment and supervisory decision | Planned | Select a feasible control plan based on current evidence; execute first step and repeat |
@@ -217,6 +218,83 @@ The purpose of the graph is to enable reproducible, queryable physical paths and
 - Brick custom SHACL shapes: https://docs.brickschema.org/extra/custom-shapes.html
 - W3C SHACL recommendation: https://www.w3.org/TR/shacl/
 
+## Component 2. Condition-aware KG retrieval
+
+### Purpose and boundary
+
+The whole validated graph is static and loaded once. At each 15-minute decision, Python retrieves a bounded physical subgraph based on the current conditions, without querying the LLM. This avoids repeatedly dumping every material, model object, schedule and weather option. All controlled zones retain a minimum building-wide physical context, including the unconditioned plenum, joint interfaces and shared HVAC paths. Relevant detailed paths are added using deterministic rules rather than an LLM's unverified choice of neighbors.
+
+This stage is **not** the hypothesis generator or history verifier. It sees the current observation only. The next component will generate hypotheses using this graph context, and operational history will be supplied separately to test them. Nothing here changes graph facts, infers measured thermal mass, fits coefficients, predicts future conditions or selects a control action.
+
+### Implementation files and execution
+
+| File | Responsibility |
+|---|---|
+| `src/thermollm/kg_retriever.py` | Load validated RDF; discover controlled zones and point mappings; compile global topology and per-zone detailed physical packets once; resolve active site; retrieve current-condition paths; enforce budget; expose API and CLI |
+| `src/thermollm/retrieval_rules.py` | Configurable deterministic pathway priorities, approximate solar position, numeric missing-data handling |
+| `src/thermollm/kg_context_formatter.py` | Serialize exact source triples as compact JSON facts and links, stable hashed entity IDs, deterministic ordering and URI traceability |
+| `tests/test_kg_retrieval.py` | Automated tests for source fidelity, coverage, point joins, active site isolation, condition changes, orientation, deterministic output, no history leakage and budgets |
+| `examples/retrieval_step40.json` | Reproducible scalar observations from the supplied 10:00 HVAC snapshot (illustrative Arizona site selection in command below) |
+
+No new dependencies beyond the existing KG stack. The original controller, original Brick TTL and physics TTL are unchanged. Integration will use the existing controller's flat `current_by_ref` mapping when the revised hypothesis pipeline is implemented. It is deliberately not enabled in existing experiments.
+
+### Algorithm
+
+1. Parse the validated physics TTL once; discover zones by `phys:role` and `phys:hasSurface`, with an optional explicit controlled-zone URI list. Build cached per-zone physical pathways by traversing RDF edges, not by matching room names. Match observed scalar telemetry via Brick point type and `ref:hasExternalReference / ref:hasTimeseriesId`; the legacy PMV point uses the PMV identifier because its Brick class is generic.
+2. Retain mandatory building-wide geometry (zone volumes, floor areas, centroid and boundary summaries, surfaces and aperture areas), directed thermal interfaces with shared area and neighbor bearing/elevation, and reverse `brick:feeds` / `brick:hasPart` paths to upstream HVAC. The plenum remains present even without telemetry. Point IDs and source timeseries references are provided with the current observations and the full mapping is in the audit.
+3. Select exactly the active EPW by filename and include its static geographic/design metadata. Unknown weather filename fails explicitly; omitting a filename leaves site unknown. Other EPWs and the original model site are not sent. NA observations are not substituted with zeros; occupied-zone PMV is masked for explicitly unoccupied zones.
+4. Score the physically connected path candidates against the current observations. Compute approximate sun direction from site latitude, longitude, UTC offset and timestamp (naive timestamps are interpreted as EPW local standard time; aware timestamps are converted to that offset). Dot product with the true-north surface normal is a relative, unshaded incidence indicator, not measured facade irradiance or a solar heat gain estimate. No future data, shading simulation, schedule values or weather forecast is read.
+5. Rank candidates per zone, prioritize distinct families before repeated families, then select round-robin across controlled zones with deterministic tie breaks. The default limit is five packets per zone, maximum 80,000 UTF-8 bytes for the compact JSON. These parameters are configurable engineering starting points, not tuned values or a model token limit. If the mandatory global context cannot fit, raise a descriptive error rather than silently discarding zones. Reject a whole packet if it would exceed the remaining budget. Graph facts shared across packets are deduplicated.
+6. Return a compact prompt plus separate audit. Actual retrieved RDF triples remain available to code. All fact and relationship triples originate in the validated graph; dynamic observations and derived signals are explicitly separate. The audit contains the URI map, reference bindings, per-candidate priority/signals/reasons and disposition (selected, byte limit, zone limit), triple counts, budget and active weather.
+
+### Candidate pathways and relevance
+
+| Family | Source traversal | Current-condition priority rationale |
+|---|---|---|
+| Solar | Outdoor sun-exposed surface, apertures, construction/layers/materials, linked shading | Direct solar >= 100 W/m² and positive approximate incidence when known; aperture area; night reduces orientation priority |
+| Envelope | Outdoor/ground boundary, opaque and glazed construction | Outdoor-zone absolute temperature difference >= 3°C for exterior air boundaries only, ground is not assumed to equal outdoor air temperature |
+| Interzone | Directed adjacency, shared interface, both paired boundaries and material layers | Neighbor-zone absolute temperature difference >= 1°C; shared area gives additional relevance, not a heat-flux estimate |
+| Internal gains | Zone-linked People/Lights/Equipment design objects and gain fractions | Actual current occupancy, with design loads clearly distinct from measured gains |
+| Air exchange | Infiltration coefficients and outdoor-air design details | Current outdoor-zone difference, wind, occupancy |
+| HVAC | Zone sizing and equipment connections; upstream terminal, damper, reheat, fan and common AHU/air loop source records, relevant air-node paths | Occupied PMV violation, damper >= 0.9 or actual temperature outside active setpoints by >= 0.5°C; capacity or realized conditioning is not inferred |
+| Thermal storage | Largest opaque surface assembly per zone, ordered material layers and thermophysical properties | Always a candidate, increased relevance with outdoor temperature gap; no fitted time constant or quantified inertia |
+
+Weights and thresholds are explicit in `retrieval_rules.py`. They are heuristics for selecting evidence, not predictions or claims that the pathway caused the observed condition. Every zone retains topology even if a particular packet does not fit. A physically possible pathway can be absent from the retrieved subset; omission is not absence from the source graph. The raw EnergyPlus input whitelist includes relevant design and optical fields but not all possible inputs. Additional real-building types, ambiguous sensors and missing model metadata require mapping/validation; cross-building portability has not yet been tested.
+
+### Reproduce the 10:00 example
+
+```bash
+D=environment/sinergym-source/sinergym/data
+python src/thermollm/kg_retriever.py \
+  --kg "$D/buildings/5ZoneAutoDXVAVnw_physics.ttl" \
+  --observations-json examples/retrieval_step40.json \
+  --weather USA_AZ_Davis-Monthan.AFB.722745_TMY3.epw \
+  --timestamp 1991-06-01T10:00:00 \
+  --output /tmp/retrieval_context.json --audit /tmp/retrieval_audit.json
+python -m unittest discover -s tests -p 'test_kg*.py' -v
+```
+
+Python API:
+
+```python
+from src.thermollm.kg_retriever import KGContextRetriever
+from src.thermollm.retrieval_rules import RetrievalConfig
+
+retriever = KGContextRetriever(graph_path, RetrievalConfig())
+# Instantiate once at episode initialization; repeat only retrieve.
+result = retriever.retrieve(current_by_ref, active_epw_filename, current_timestamp)
+prompt_context = result.prompt_text
+audit_record = result.audit
+```
+
+The compact JSON contains schema, timestamp, active site ID, controlled zone IDs, observations with point references, deduplicated graph facts/relationships, selected pathways and a statement of interpretation. The audit is for reproducibility and later hypothesis-to-graph alignment, not sent wholesale to the LLM. The example is a standalone retrieval test, not a new EnergyPlus simulation or a demonstration of energy savings.
+
+Observed standalone result: 24 of 54 candidate packets selected, 1,817 of 7,306 source triples retrieved (~24.9%), 79,899 UTF-8 bytes. All five controlled zones and the plenum were retained. The selected packets include 5 interzone, 5 air exchange, 4 envelope, 4 solar, 3 HVAC, 2 thermal storage and 1 internal-gain pathway. All 17 KG tests passed (10 existing construction/validation tests and 7 retrieval tests). The result is a reproducible example, not a general compression guarantee.
+
+### Evaluation and limitations
+
+A later experiment should compare history only, history plus equivalent flat static facts, history plus unranked KG, history plus condition-aware retrieval, and the full hypothesis/evidence framework under matched prompt instructions and model configuration. Assess path relevance and factual grounding as well as control outcomes, token usage and latency. A byte cap alone does not establish token efficiency; the compact prompt may still be large. Threshold sensitivity, exact shading effects, multiple buildings, missing sensor coverage and operational performance remain open. The retrieval priorities should not be represented as evidence of causal identification. Solar approximation uses the [NOAA general solar position calculations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF).
+
 ## Change log
 
 ### Component 1
@@ -232,3 +310,9 @@ The purpose of the graph is to enable reproducible, queryable physical paths and
 - Updated `requirements-kg.txt` to identify pySHACL as required for the custom profile and brickschema as the source of the optional official ontology.
 - Regenerated the validation report with both conformance results and artifact hashes; confirmed the five-zone graph itself is unchanged.
 - Next component: condition-aware graph retrieval, based on the validated static graph. No runtime LLM or control changes were made.
+
+### Component 2
+- Implemented deterministic, cached condition-aware retrieval and compact provenance-linked JSON.
+- Added a reproducible 10:00 snapshot, standalone CLI/API and regression tests.
+- Documented the retrieval features, default thresholds, budget, audit output, real-building prerequisites and research limitations.
+- Next: discuss and implement KG-grounded hypothesis generation and the initial hypothesis registry. No LLM, memory, history verification, control or simulator code was changed.
