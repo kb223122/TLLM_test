@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from .hypothesis_schema import require, digest, canonical, finite
 from .operational_history import metric_value
 from .hypothesis_verifier import compare
+from .control_context_variants import VARIANTS, project_control_context
 
 @dataclass(frozen=True)
 class ControlContextConfig:
@@ -13,8 +14,11 @@ class ControlContextConfig:
     windows_per_hypothesis:int=2
     max_input_bytes:int=240000
     max_transition_distance:float=1.5
+    variant:str="full"
     def __post_init__(self):
+        require(self.variant in VARIANTS,"unknown control context variant")
         for k,v in vars(self).items():
+            if k=="variant": continue
             require((finite(v) if k=="max_transition_distance" else type(v)==int) and v>0,k+" must be positive")
 
 def _applicability(h,frame):
@@ -100,7 +104,7 @@ def build_control_context(result,history,registry,step,config=None):
                                        for e in d["evidence_ids"] if e in ledger and ledger[e]["end_step"]<=step]
         # Match historical action transitions by their pre-action context only.
         candidates=[]
-        for t,prev in archive.items():
+        for t,prev in (archive.items() if cfg.variant!="insights_only" else ()):
             if t>=step or t+1 not in archive or z not in prev["applied_actions"]: continue
             after=archive[t+1]
             ta=metric_value(prev,"temperature",z); tb=metric_value(after,"temperature",z)
@@ -141,5 +145,6 @@ def build_control_context(result,history,registry,step,config=None):
              "operational_frames":[frames[t] for t in sorted(frames)],"zone_evidence":by_zone,
              "allowed_evidence_refs_by_zone":allowed_refs,
              "interpretation":"Current context and completed observations only. Throughout guards checked at current instant are partial, not confirmed future eligibility. Actual historical joint action associations do not identify counterfactual outcomes."}
+    payload=project_control_context(payload,cfg.variant)
     require(len(canonical(payload).encode())<=cfg.max_input_bytes,"control context exceeds configured byte budget")
     return payload

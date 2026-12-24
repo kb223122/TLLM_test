@@ -8,6 +8,8 @@ from .hypothesis_schema import require, fields, finite, bounded_text, canonical,
 from .control_context import ControlContextConfig, build_control_context
 
 PROMPT=Path(__file__).with_name("control_prompt.md")
+PROMPTS={"full":PROMPT,"no_direct_kg":Path(__file__).with_name("control_prompt_no_direct_kg.md"),
+         "insights_only":Path(__file__).with_name("control_prompt_insights_only.md")}
 
 @dataclass(frozen=True)
 class ControlConfig:
@@ -102,7 +104,7 @@ class ControlDecision:
             "custom_assumptions":({"mean_radiant_temperature":"zone air temperature","relative_humidity_percent":40,
                 "air_speed_m_s":.15,"metabolic_rate_met":1.1,"clothing_insulation_clo":{"June_to_September":.5,"other_months":1.0}}
                 if self.cfg.pmv_source=="custom" else None)}
-        common=PROMPT.read_text().strip()
+        common=PROMPTS[self.context_config.variant].read_text().strip()
         contract='\nReturn JSON with exactly {"actions":{zone:[HSP,CSP]}, "justification":{zone:{"summary":"<=300 chars","evidence_refs":[IDs]}}, "coordination":"<=400 chars"'
         if self.cfg.action_impact:
             common+="\nEXPLICIT IMPACT MODE: Generate exactly three distinct, meaningful feasible candidate pairs A/B/C per zone, dynamically tailored to the actual state and evidence, not predefined mild/moderate/strong or maintain/relax templates. Compare their plausible conditional near-term thermal response, occupied comfort risk, relative system energy implications and cross-zone/shared HVAC interactions; assess uncertainty and cite only supplied IDs. Do not invent numeric outcomes. Compare them before selecting one, coordinating choices jointly across zones. Alternatives are not independently simulated. Select exactly one evaluated pair per zone; do not combine or change the selected pair."

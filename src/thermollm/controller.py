@@ -99,6 +99,9 @@ def _enabled(name: str, default: str) -> bool:
 # Opt-in revised framework. Legacy experiments remain unchanged by default.
 REVISED = _enabled("THERMOLLM_REVISED", "0")
 IMPACT_ENABLED = _enabled("THERMOLLM_ACTION_IMPACT", "1")
+CONTROL_CONTEXT_VARIANT = os.environ.get("THERMOLLM_CONTROL_CONTEXT", "full").strip().lower()
+if REVISED and CONTROL_CONTEXT_VARIANT not in {"full", "no_direct_kg", "insights_only"}:
+    raise ValueError("THERMOLLM_CONTROL_CONTEXT must be full, no_direct_kg or insights_only")
 FIVE_STEP_ENABLED = _enabled("THERMOLLM_FIVE_STEP_PLAN", "0")
 PLAN_HORIZON = 5 if not REVISED or FIVE_STEP_ENABLED else 1
 SUMMER_MONTHS = {6, 7, 8, 9}
@@ -116,7 +119,7 @@ RUN_TS = datetime.now().strftime("%Y%m%d_%H%M%S")
 MODEL_TAG = re.sub(r"[^A-Za-z0-9_-]+", "_", MODEL)
 ENV_NAME = f"{MODEL_TAG}_Arizona_sumWEEK_JUNE7days_BRICK_5zone_VAV_PMV_5stepPLAN_{RUN_TS}"
 if REVISED:
-    ENV_NAME = f"{MODEL_TAG}_ThermoLLM_revised_impact{int(IMPACT_ENABLED)}_plan{PLAN_HORIZON}_{RUN_TS}"
+    ENV_NAME = f"{MODEL_TAG}_ThermoLLM_revised_{CONTROL_CONTEXT_VARIANT}_impact{int(IMPACT_ENABLED)}_plan{PLAN_HORIZON}_{RUN_TS}"
 SAFE_ENV_NAME = re.sub(r"[^A-Za-z0-9_-]+", "_", ENV_NAME).strip("_")
 OUT_DIR = os.path.join(SCRIPT_DIR, f"llm_custom_CSV_{SAFE_ENV_NAME}")
 METRICS_DIR = os.path.join(OUT_DIR, "metrics")
@@ -782,9 +785,9 @@ if REVISED:
             control_config=ControlConfig(action_impact=IMPACT_ENABLED, five_step_planning=FIVE_STEP_ENABLED,
                 hsp_min=HSP_MIN, hsp_max=HSP_MAX, csp_min=CSP_MIN, csp_max=CSP_MAX,
                 min_deadband=float(os.environ.get("THERMOLLM_MIN_DEADBAND", "0.25")), pmv_source=PMV_SOURCE),
-            context_config=ControlContextConfig(max_input_bytes=int(os.environ.get("THERMOLLM_CONTROL_CONTEXT_BYTES", "240000"))),
+            context_config=ControlContextConfig(variant=CONTROL_CONTEXT_VARIANT, max_input_bytes=int(os.environ.get("THERMOLLM_CONTROL_CONTEXT_BYTES", "240000"))),
             auxiliary=auxiliary)
-        print(f"[REVISED] KG={ttl_path} | EPW={revised.weather} | impact={IMPACT_ENABLED} | horizon={PLAN_HORIZON}")
+        print(f"[REVISED] KG={ttl_path} | EPW={revised.weather} | context={CONTROL_CONTEXT_VARIANT} | impact={IMPACT_ENABLED} | horizon={PLAN_HORIZON}")
     except Exception:
         env.close()
         raise
@@ -1016,7 +1019,7 @@ try:
             "action_source": action_source, "fallback_reason": active_reason or None,
         }
         if revised is not None:
-            active_prompt_record.update(revised_control_output=revised_output,
+            active_prompt_record.update(revised_control_output=revised_output, control_context_variant=CONTROL_CONTEXT_VARIANT,
                 action_impact_enabled=IMPACT_ENABLED, five_step_planning_enabled=FIVE_STEP_ENABLED,
                 revised_stage_events=revised.last_stage, context_error=context_error)
         prompt_io_records.append(active_prompt_record)
@@ -1144,7 +1147,7 @@ try:
             "raw_llm_response": raw[:12000],
         }
         if revised is not None:
-            row.update(action_impact_enabled=IMPACT_ENABLED, five_step_planning_enabled=FIVE_STEP_ENABLED,
+            row.update(control_context_variant=CONTROL_CONTEXT_VARIANT, action_impact_enabled=IMPACT_ENABLED, five_step_planning_enabled=FIVE_STEP_ENABLED,
                        revised_control_output=json.dumps(revised_output, ensure_ascii=True) if revised_output else None,
                        revised_context_error=context_error)
         for zi in range(1, 6):
@@ -1367,6 +1370,7 @@ finally:
             aux_summary = auxiliary.summary(OPENAI_INPUT_PRICE_PER_1M, OPENAI_OUTPUT_PRICE_PER_1M) if auxiliary else {
                 "attempted": 0, "completed": 0, "known_input_tokens": 0, "known_output_tokens": 0, "known_token_cost_usd": 0.0}
             report["revised_framework"] = {
+                "control_context_variant": CONTROL_CONTEXT_VARIANT,
                 "action_impact_enabled": IMPACT_ENABLED, "five_step_planning_enabled": FIVE_STEP_ENABLED,
                 "plan_horizon": PLAN_HORIZON, "control_calls": sum(bool(r["api_attempted"]) for r in operational_rows),
                 "auxiliary": aux_summary,

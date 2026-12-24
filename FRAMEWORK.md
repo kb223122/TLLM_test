@@ -591,6 +591,61 @@ python -m unittest discover -s tests -v
 The demonstration compiles the actual 7,306-triple graph and uses the supplied 10:00 observation, e.g. Zone 2 is occupied with PMV +1.376. It validates manually constructed mock candidate assessments and action pairs. The example is not an LLM-generated optimal action or an executed EnergyPlus result. No full simulator/live model call was performed in the test environment; the executable integration is syntax-checked, the bridge is tested with real KG plus illustrative traces and mocked API responses. Before experimental claims, run the simulator smoke test in the existing EnergyPlus environment, check time/active-setpoint mapping, verify actual model output validity, evaluate action ranking usefulness and performance, cost, latency and cross-building portability. No forecast, fitted model or causal counterfactual guarantee is added. The implemented research method still needs controlled ablations and statistical evaluation.
 
 
+## Component 6: Final-controller context ablations
+
+### Purpose and experiment design
+
+The three revised ThermoLLM variants isolate the marginal value of direct KG and raw recent operational history at the **final control LLM**. They retain the same upstream KG retrieval, hypothesis generation, registry, Python verification, LLM thermodynamic diagnosis and refined inference. All variants receive current observed state, active setpoints, weather, comfort/occupancy and control constraints. They share the same action bounds, fallback, model configuration, and independent future action-impact and five-step planning switches.
+
+| Final LLM context | Revised (full) | Revised without direct KG | Revised without direct KG or history (insights only) |
+|---|---|---|---|
+| Current observations and action constraints | Yes | Yes | Yes |
+| Retrieved physical KG and explicit graph evidence | Yes | No | No |
+| Rolling operational frames and actual comparable transitions | Yes | Yes | No |
+| Conditional hypotheses and applicability checks | Yes | Yes | Yes |
+| Diagnostic findings and refined inference | Yes | Yes | Yes |
+| Verification evidence | Detailed | Detailed, without direct graph citations | Summarized outcomes only |
+
+These are **final-input ablations**, not removal of KG/history from the entire research pipeline. The reduced variants intentionally retain derived physical/operational knowledge, including quantitative findings when relevant. The insights-only variant is not an observation-free or history-free system: current measurements remain essential for safe feedback control and upstream learning still consumes completed operational history. No future measurements are introduced.
+
+### Run each separate version
+
+From the repository root in the existing configured Sinergym environment:
+
+```bash
+python src/thermollm/controller_revised.py
+python src/thermollm/controller_revised_no_direct_kg.py
+python src/thermollm/controller_revised_insights_only.py
+# Example: disable impact assessment and five-step planning independently
+THERMOLLM_ACTION_IMPACT=0 THERMOLLM_FIVE_STEP_PLAN=0 python src/thermollm/controller_revised_insights_only.py
+```
+
+Each entry point explicitly enables revised execution and sets its own context variant. Alternatively use the shared controller with THERMOLLM_REVISED=1 and THERMOLLM_CONTROL_CONTEXT=full, no_direct_kg or insights_only. The legacy default remains unchanged. The variant is recorded in revised run names, step/prompt logs and reports. The two independent decision switches permit four settings within each variant (12 combined configurations); keep both switches identical across the three arms when evaluating context alone.
+
+### Implementation
+
+| File | Responsibility |
+|---|---|
+| `src/thermollm/controller_revised.py` | Full revised controller entry point |
+| `src/thermollm/controller_revised_no_direct_kg.py` | No direct graph entry point |
+| `src/thermollm/controller_revised_insights_only.py` | No direct graph or raw history entry point |
+| `src/thermollm/control_context_variants.py` | Deterministic context projection, nested evidence filtering and permitted reference reconstruction |
+| `src/thermollm/control_context.py` | Variant-aware context construction before byte-budget checks; skip comparable transition selection in insights-only |
+| `src/thermollm/control_decision.py` | Select final-control prompt by variant and retain common validation/decision switches |
+| `src/thermollm/control_prompt.md` | Existing full context prompt |
+| `src/thermollm/control_prompt_no_direct_kg.md` | Reason using current observations, operational transitions and derived insights; do not assume access to geometry or graph facts beyond the supplied insights |
+| `src/thermollm/control_prompt_insights_only.md` | Use current observations and conditional hypotheses, summarized verification and diagnostics; acknowledge unsupported recent trends and action effects |
+| `src/thermollm/controller.py` | Common runtime, environment selection and experiment provenance |
+| `tests/test_control_context_variants.py` | Context isolation, current-value preservation, nested leakage, reference validation, prompt switches and entry points |
+
+The reduced projections preserve zone identifiers for actuation but remove graph facts, paths, site graph IDs and sensor graph bindings. They also strip supporting graph citations from hypothesis/refinement tests and diagnostic findings. In no-direct-KG, raw observed histories and comparable transitions remain, but explicit graph-selected neighbour lists are omitted. In insights-only, raw rolling frames, comparable transitions, per-window time-series samples and observation citations are omitted. Verification summaries retain status, tested metric/direction, observed aggregate change, horizon and guard outcome. Derived claims are not newly verified merely because they are present in the context; confidence, applicability and competing explanations remain important. The projection does not mutate the registry.
+
+### Evaluation and limitations
+
+Compare matched model settings, initial conditions, weather, occupancy, baseline action constraints, flags, history length and episode duration. Record occupied PMV violations, HVAC energy, action validity, fallback rates, tokens, latency and variability. Closed-loop treatments will naturally produce different histories and actions; a separate same-state replay comparison can isolate prompt effects. The current design tests whether explicit direct information adds value beyond the evidence-grounded inference layer, not whether the graph improves total performance relative to a graph-free controller. For the latter, a separately matched upstream KG-free or alternative representation baseline is necessary.
+
+Run `python -m unittest discover -s tests -v` for regression tests. The context tests use the actual graph and an illustrative completed transition trace, with mocked model outputs. They test input contracts, not operational superiority. Full EnergyPlus and live LLM testing remains necessary.
+
 ## Change log
 
 ### Component 1
@@ -630,3 +685,9 @@ The demonstration compiles the actual 7,306-triple graph and uses the supplied 1
 - Connected the revised framework to the original five-zone Sinergym executable via explicit opt-in runtime, with original fallback and separate auxiliary call logging.
 - Added actual-graph mock control example and all-mode regression tests.
 - Next: run full simulator smoke tests, matched ablations and cross-building evaluation (Component 6).
+
+### Component 6: Context ablation implementation
+- Added three separate executable controllers and variant-specific final-control prompts.
+- Added deterministic context reduction, evidence/reference checks and run provenance.
+- Added six regression tests for context isolation and independent decision switches.
+- Next: matched simulator experiments, live model smoke tests and cross-building evaluation.
