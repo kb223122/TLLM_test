@@ -1,0 +1,5 @@
+# Component 1 only. The controller/Sinergym has separate dependencies.
+rdflib==7.6.0
+# Optional official Brick ABox validation:
+pyshacl==0.40.2
+brickschema==0.9.0

@@ -1,0 +1,25 @@
+{
+  "brick_shacl": {
+    "conforms": true,
+    "details": "Validation Report\nConforms: True\n",
+    "ontology": "Brick 1.4 (brickschema 0.9.0); data instance focus, RDFS inference"
+  },
+  "counts": {
+    "AirNode": 29,
+    "Aperture": 6,
+    "Construction": 12,
+    "ConstructionLayer": 29,
+    "DirectionalAdjacency": 26,
+    "HVAC_Zone": 6,
+    "Material": 23,
+    "ShadingSurface": 2,
+    "Surface": 40,
+    "ThermalInterface": 13,
+    "WeatherLocation": 14
+  },
+  "errors": [],
+  "triples": 7306,
+  "valid": true,
+  "validation_scope": "RDF source coverage, references, geometry, interfaces and weather metadata; not thermal model calibration.",
+  "warnings": []
+}

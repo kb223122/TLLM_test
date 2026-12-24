@@ -4,6 +4,10 @@ ThermoLLM is an LLM-based controller for five-zone HVAC control. This repository
 
 <img width="50%" alt="image" src="https://github.com/user-attachments/assets/014fc5bc-f7da-4a32-9e71-6117484a00c2" />
 
+## Revised ThermoLLM framework
+
+See [FRAMEWORK.md](FRAMEWORK.md) for the living methodology, implementation record, reproducibility instructions and component status. Component 1 generates a building-physics KG from epJSON and static weather headers.
+
 ## Repository layout
 
 - `src/thermollm/` — ThermoLLM controller and Brick context retrieval

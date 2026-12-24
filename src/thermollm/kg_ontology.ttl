@@ -1,0 +1,236 @@
+@prefix phys: <https://w3id.org/thermollm/physics#> .
+@prefix ext: <urn:sinergym-brick-ext#> .
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://w3id.org/thermollm/physics> a owl:Ontology ;
+    rdfs:label "ThermoLLM building physics extension" ;
+    owl:versionInfo "1.0" ;
+    rdfs:comment "Static source facts and geometric derivations, not evidence of realized heat flow or calibrated thermal dynamics. Units are stated in property names and unitSymbol metadata." .
+
+phys:EnergyPlusObject a owl:Class .
+phys:SourceFile a owl:Class .
+phys:Surface a owl:Class ; rdfs:subClassOf phys:EnergyPlusObject .
+phys:Aperture a owl:Class ; rdfs:subClassOf phys:EnergyPlusObject .
+phys:ShadingSurface a owl:Class ; rdfs:subClassOf phys:EnergyPlusObject .
+phys:Construction a owl:Class ; rdfs:subClassOf phys:EnergyPlusObject .
+phys:Material a owl:Class ; rdfs:subClassOf phys:EnergyPlusObject .
+phys:ConstructionLayer a owl:Class .
+phys:ThermalInterface a owl:Class ; rdfs:comment "One physical interface joining two reciprocal EnergyPlus surface records; area is counted once." .
+phys:DirectionalAdjacency a owl:Class ; rdfs:comment "A directed view of an interface from a zone toward its neighbour. Surface azimuth and centroid bearing are distinct quantities." .
+phys:WeatherLocation a owl:Class ; rdfs:comment "Available weather station metadata; no active site or future observations implied." .
+phys:AirNode a owl:Class .
+phys:EnvironmentBoundary a owl:Class .
+ext:adjacentTo a owl:ObjectProperty, owl:SymmetricProperty .
+
+phys:airPathTo a owl:ObjectProperty .
+
+phys:apertureAreaM2 a owl:DatatypeProperty ; phys:unitSymbol "m2" .
+
+phys:areaM2 a owl:DatatypeProperty ; phys:unitSymbol "m2" .
+
+phys:azimuthDeg a owl:DatatypeProperty ; phys:unitSymbol "deg" .
+
+phys:belongsToZone a owl:ObjectProperty .
+
+phys:boundaryCondition a owl:DatatypeProperty .
+
+phys:buildingNorthAxisDeg a owl:DatatypeProperty ; phys:unitSymbol "deg" .
+
+phys:ceilingHeightM a owl:DatatypeProperty ; phys:unitSymbol "m" .
+
+phys:centroidX a owl:DatatypeProperty ; rdfs:comment "True-north Cartesian coordinate in metres. Zone centre is floor-area-weighted XY and mid-height Z." .
+
+phys:centroidY a owl:DatatypeProperty ; rdfs:comment "True-north Cartesian coordinate in metres. Zone centre is floor-area-weighted XY and mid-height Z." .
+
+phys:centroidZ a owl:DatatypeProperty ; rdfs:comment "True-north Cartesian coordinate in metres. Zone centre is floor-area-weighted XY and mid-height Z." .
+
+phys:city a owl:DatatypeProperty .
+
+phys:climateDesignSource a owl:DatatypeProperty .
+
+phys:coldestDesignMonth a owl:DatatypeProperty .
+
+phys:conductivityWmK a owl:DatatypeProperty ; phys:unitSymbol "W/(m K)" .
+
+phys:connectsZone a owl:ObjectProperty .
+
+phys:coolingCoincidentWetBulb04C a owl:DatatypeProperty ; phys:unitSymbol "degC" .
+
+phys:coolingCoincidentWetBulb1C a owl:DatatypeProperty ; phys:unitSymbol "degC" .
+
+phys:coolingCoincidentWetBulb2C a owl:DatatypeProperty ; phys:unitSymbol "degC" .
+
+phys:coolingDailyRangeC a owl:DatatypeProperty ; phys:unitSymbol "degC" .
+
+phys:coolingDryBulb04C a owl:DatatypeProperty ; phys:unitSymbol "degC" .
+
+phys:coolingDryBulb1C a owl:DatatypeProperty ; phys:unitSymbol "degC" .
+
+phys:coolingDryBulb2C a owl:DatatypeProperty ; phys:unitSymbol "degC" .
+
+phys:coordinateSystem a owl:DatatypeProperty .
+
+phys:country a owl:DatatypeProperty .
+
+phys:densityKgM3 a owl:DatatypeProperty ; phys:unitSymbol "kg/m3" .
+
+phys:elevationM a owl:DatatypeProperty ; phys:unitSymbol "m" .
+
+phys:energyPlusVersion a owl:DatatypeProperty .
+
+phys:envelopeRole a owl:DatatypeProperty .
+
+phys:exchangesWith a owl:ObjectProperty .
+
+phys:exteriorApertureAreaM2 a owl:DatatypeProperty ; phys:unitSymbol "m2" .
+
+phys:exteriorWallGrossAreaM2 a owl:DatatypeProperty ; phys:unitSymbol "m2" .
+
+phys:facesZone a owl:ObjectProperty .
+
+phys:floorAreaM2 a owl:DatatypeProperty ; phys:unitSymbol "m2" .
+
+phys:fromZone a owl:ObjectProperty .
+
+phys:hasAirInlet a owl:ObjectProperty .
+
+phys:hasAirOutlet a owl:ObjectProperty .
+
+phys:hasAperture a owl:ObjectProperty .
+
+phys:hasBoundarySurface a owl:ObjectProperty .
+
+phys:hasBranchComponent a owl:ObjectProperty .
+
+phys:hasConstruction a owl:ObjectProperty .
+
+phys:hasEnvironmentalBoundary a owl:ObjectProperty .
+
+phys:hasLayer a owl:ObjectProperty .
+
+phys:hasMaterial a owl:ObjectProperty .
+
+phys:hasModelObject a owl:ObjectProperty .
+
+phys:hasShadingSurface a owl:ObjectProperty .
+
+phys:hasSurface a owl:ObjectProperty .
+
+phys:hasThermalInterface a owl:ObjectProperty .
+
+phys:hasWeatherOption a owl:ObjectProperty .
+
+phys:hasZoneEquipmentConnection a owl:ObjectProperty .
+
+phys:headerSha256 a owl:DatatypeProperty .
+
+phys:heatingDryBulb996C a owl:DatatypeProperty ; phys:unitSymbol "degC" .
+
+phys:heatingDryBulb99C a owl:DatatypeProperty ; phys:unitSymbol "degC" .
+
+phys:hottestDesignMonth a owl:DatatypeProperty .
+
+phys:latitudeDeg a owl:DatatypeProperty ; phys:unitSymbol "deg" .
+
+phys:layerIndex a owl:DatatypeProperty .
+
+phys:longitudeDeg a owl:DatatypeProperty ; phys:unitSymbol "deg" .
+
+phys:maximumElevationM a owl:DatatypeProperty ; phys:unitSymbol "m" .
+
+phys:minimumElevationM a owl:DatatypeProperty ; phys:unitSymbol "m" .
+
+phys:neighbourCentroidBearingDeg a owl:DatatypeProperty ; phys:unitSymbol "deg" .
+
+phys:neighbourElevationDifferenceM a owl:DatatypeProperty ; phys:unitSymbol "m" .
+
+phys:nominalResistanceM2KW a owl:DatatypeProperty ; phys:unitSymbol "m2 K/W" .
+
+phys:normalX a owl:DatatypeProperty .
+
+phys:normalY a owl:DatatypeProperty .
+
+phys:normalZ a owl:DatatypeProperty .
+
+phys:objectType a owl:DatatypeProperty .
+
+phys:opaqueAreaM2 a owl:DatatypeProperty ; phys:unitSymbol "m2" .
+
+phys:originalModelSite a owl:ObjectProperty .
+
+phys:pairedSurface a owl:ObjectProperty .
+
+phys:referencesObject a owl:ObjectProperty .
+
+phys:region a owl:DatatypeProperty .
+
+phys:role a owl:DatatypeProperty .
+
+phys:sha256 a owl:DatatypeProperty .
+
+phys:solarAbsorptance a owl:DatatypeProperty .
+
+phys:solarTransmittance a owl:DatatypeProperty .
+
+phys:sourceObjectName a owl:DatatypeProperty .
+
+phys:specificHeatJKgK a owl:DatatypeProperty ; phys:unitSymbol "J/(kg K)" .
+
+phys:stationIdentifier a owl:DatatypeProperty .
+
+phys:sunExposure a owl:DatatypeProperty .
+
+phys:surfaceMultiplier a owl:DatatypeProperty .
+
+phys:surfaceType a owl:DatatypeProperty .
+
+phys:thicknessM a owl:DatatypeProperty ; phys:unitSymbol "m" .
+
+phys:tiltDeg a owl:DatatypeProperty ; phys:unitSymbol "deg" .
+
+phys:toZone a owl:ObjectProperty .
+
+phys:unitSymbol a owl:DatatypeProperty .
+
+phys:utcOffsetHours a owl:DatatypeProperty ; phys:unitSymbol "h" .
+
+phys:verticesJSON a owl:DatatypeProperty .
+
+phys:viaInterface a owl:ObjectProperty .
+
+phys:viaSurface a owl:ObjectProperty .
+
+phys:volumeM3 a owl:DatatypeProperty ; phys:unitSymbol "m3" .
+
+phys:weatherDataSource a owl:DatatypeProperty .
+
+phys:weatherFilename a owl:DatatypeProperty .
+
+phys:windExposure a owl:DatatypeProperty .
+
+phys:zoneMultiplier a owl:DatatypeProperty .
+
+phys:hasInternalGain a owl:ObjectProperty .
+
+phys:hasInfiltration a owl:ObjectProperty .
+
+phys:hasVentilation a owl:ObjectProperty .
+
+phys:hasZoneSizing a owl:ObjectProperty .
+
+phys:hasOutdoorAirRequirement a owl:ObjectProperty .
+
+phys:hasSupplySideInlet a owl:ObjectProperty .
+
+phys:hasSupplySideOutlet a owl:ObjectProperty .
+
+phys:hasDemandSideInlet a owl:ObjectProperty .
+
+phys:hasDemandSideOutlet a owl:ObjectProperty .
+
+phys:hasAirLoopSizing a owl:ObjectProperty .
+
+phys:hasWeatherStation a owl:ObjectProperty .
