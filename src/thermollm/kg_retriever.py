@@ -232,7 +232,11 @@ class KGContextRetriever:
             out["pmv"]["value"]=None
         return out
 
-    def retrieve(self,current_by_ref,weather_filename=None,timestamp=None):
+    def retrieve(self,current_by_ref,weather_filename=None,timestamp=None,*,focus_zones=None,config=None):
+        cfg=config or self.cfg
+        targets=self.controlled if focus_zones is None else [z for z in self.controlled if identifier(z) in focus_zones]
+        if focus_zones is not None and set(focus_zones)!={identifier(z) for z in targets}:
+            raise ValueError("Unknown diagnostic focus zone")
         if not isinstance(current_by_ref,dict): raise TypeError("Expected current scalar reference mapping")
         weather_name=Path(weather_filename).name if weather_filename else None
         site=self.sites.get(weather_name)
@@ -253,13 +257,13 @@ class KGContextRetriever:
                  "observations":{"weather_and_system":weather,"zones":{identifier(z):obs[z] for z in self.zones}},
                  "graph":static,"selected_paths":[],
                  "interpretation":"Facts are static model metadata; observations are pre-action current values. HVAC energy is preceding-interval system energy. Scores are retrieval priorities, not causal estimates or predictions. An omitted path is not evidence of absence. Unknown values are null. No forecast or history is used."}
-        if len(dumps(context).encode())>self.cfg.max_context_bytes:
+        if len(dumps(context).encode())>cfg.max_context_bytes:
             raise ContextBudgetError("Mandatory topology exceeds max_context_bytes; increase budget")
         ranked={}
-        for z in self.controlled:
+        for z in targets:
             rows=[]
             for p in self.packets[z]:
-                score,signals,reasons=assess(p.family,p.facts,vals(obs[z]),vals(weather),vals(obs.get(p.neighbor,{})),sun,self.cfg)
+                score,signals,reasons=assess(p.family,p.facts,vals(obs[z]),vals(weather),vals(obs.get(p.neighbor,{})),sun,cfg)
                 rows.append((score,p,signals,reasons))
             ranked[z]=sorted(rows,key=lambda x:(-x[0],x[1].family,str(x[1].anchor)))
         # Round robin across controlled zones; choose different families first,
@@ -273,17 +277,17 @@ class KGContextRetriever:
             queues[z]=first+rest
         selected=defaultdict(int); audit_rows=[]; triples=base
         while any(queues.values()):
-            for z in self.controlled:
+            for z in targets:
                 if not queues[z]: continue
                 score,p,signals,reasons=queues[z].pop(0)
                 record={"zone":identifier(z),"family":p.family,"anchor":identifier(p.anchor),
                         "priority":score,"signals":signals,"reasons":reasons}
-                if selected[z]>=self.cfg.max_packets_per_zone:
+                if selected[z]>=cfg.max_packets_per_zone:
                     audit_rows.append({**record,"status":"zone_limit"}); continue
                 proposed=triples|p.triples
                 serialized,ids=serialize(proposed)
                 trial={**context,"graph":serialized,"selected_paths":context["selected_paths"]+[record]}
-                if len(dumps(trial).encode())>self.cfg.max_context_bytes:
+                if len(dumps(trial).encode())>cfg.max_context_bytes:
                     audit_rows.append({**record,"status":"byte_limit"}); continue
                 context=trial; triples=proposed; uri_map=ids; selected[z]+=1
                 audit_rows.append({**record,"status":"selected"})
@@ -293,11 +297,11 @@ class KGContextRetriever:
                 uri_map[identifier(p)]=str(p)
                 uri_map[identifier(ref)]=str(ref)
         point_bindings={rid:{"point_uri":str(p),"reference_uri":str(ref)} for mapping in [*self.point_maps.values(),self.weather_points] for p,ref,rid in mapping.values()}
-        audit={"uri_map":uri_map,"point_bindings":point_bindings,"candidate_counts":{identifier(z):len(ranked[z]) for z in self.controlled},
+        audit={"uri_map":uri_map,"point_bindings":point_bindings,"candidate_counts":{identifier(z):len(ranked[z]) for z in targets},
                "candidate_decisions":audit_rows,"selected_count":sum(selected.values()),
                "source_triples":len(self.graph),"retrieved_triples":len(triples),
-               "context_bytes":len(prompt.encode()),"max_context_bytes":self.cfg.max_context_bytes,
-               "active_weather":weather_name,"config":vars(self.cfg)}
+               "context_bytes":len(prompt.encode()),"max_context_bytes":cfg.max_context_bytes,
+               "active_weather":weather_name,"focus_zones":[identifier(z) for z in targets],"config":vars(cfg)}
         return RetrievalResult(context,prompt,audit,frozenset(triples))
 
 def main():

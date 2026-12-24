@@ -14,8 +14,8 @@ The agreed sequence is:
 | 1.1. Formal physical ontology validation | Implemented and verified | Validate the project-specific physical ontology using SHACL alongside the standard Brick ontology |
 | 2. Context-driven KG retrieval | Implemented and unit-tested on the five-zone graph | Extract and rank condition-relevant spatial and equipment paths |
 | 2.1. KG-grounded hypothesis generation and initial registry | Implemented; tested with real retrieved context and mock LLM | Generate falsifiable, graph-linked conditional tests and persist them |
-| 3. Operational evidence extraction and hypothesis verification | Planned | Align applied actions and observed transitions, compute evidence and compare predictions |
-| 4. Discrepancy diagnosis, refined inference and hypothesis registry | Planned | Track competing explanations, evidence, uncertainty and revised hypotheses |
+| 3. Operational evidence extraction and hypothesis verification | Implemented; tested with aligned illustrative traces | Align actual applied actions and observed transitions, evaluate conditional tests and evidence counts |
+| 4. Discrepancy diagnosis and refined inference | Implemented; tested against actual retrieved KG and mock LLM | Explain contrasting evidence, track competing mechanisms and append prospective refined tests |
 | 5. Action-impact assessment and supervisory decision | Planned | Select a feasible control plan based on current evidence; execute first step and repeat |
 | 6. Evaluation and ablations | Planned | Isolate graph information, retrieval, evidence verification and control effects; test cross-building transfer |
 
@@ -389,6 +389,118 @@ This component makes test creation and graph grounding inspectable and repeatabl
 
 Run `python -m unittest discover -s tests -v`. The tests use the actual 7,306-triple source graph and mock LLM completions, including all seven physical pathway categories and active site evidence, false citations, invalid metrics/horizons, circular tests, duplicate messages/tests, cooldown/retry, budget, scope and persistence.
 
+## Component 3. Operational evidence extraction and deterministic hypothesis verification
+
+### Purpose and separation of responsibilities
+
+Python quantitatively tests the prospective conditional predictions defined in Component 2.1 against completed observations and **actually applied** HVAC actions. A support or contradiction is evidence about the prediction under its stated conditions, not proof of an individual causal mechanism. No LLM is required for verification. Component 4 interprets results separately; neither the verifier nor the diagnostic LLM writes controls or alters the static graph.
+
+### Input and causal timing
+
+`operational_history.py` implements a rolling buffer of 11 observations by default (current + 10 preceding 15-minute observations). Construct once per episode; call `history.observe(step, retrieved)` using the current pre-action retrieval result. It keeps the stable zone IDs, timestamp, scalar observed weather and system energy, all zone temperatures/humidity/occupancy/PMV/dampers/active setpoints, and a separate map of applied setpoints. Missing numeric data is null, not zero. For each action that the simulator or BMS confirms actually applied, call `history.record_applied(step, {zone_id:[HSP,CSP], ...})`. Never pass provisional plan values or assume that the active setpoint equals the selected action. Include actual fallback actions if they were applied. Missing action logs stay unknown. A step-t action applies to t→t+1, whereas current setpoints generally describe the preceding action. Time increments must match 15-minute step indices if both timestamps exist; observations/action entries cannot be rewritten. Frames of a later episode/site must not be mixed.
+
+For a prediction created at step t with horizon h, first eligible evaluation occurs at step t+h. The required observation sequence is the inclusive interval t..t+h; for applied setpoints it is t..t+h-1. At decision step t+h, the current action has not been applied and is excluded even if a historical caller has already populated it. Historical windows before hypothesis creation are not retroactively counted. Windows outside retained input history are not reconstructed; the verifier should be called at every decision.
+
+| Field/operation | Exact meaning |
+|---|---|
+| start | Observation at the pre-action beginning of the test |
+| throughout | All readings over the test interval (actual applied setpoints exclude endpoint action) |
+| change | Endpoint minus initial reading; for actual applied actions, last minus first applied pair component |
+| outdoor_minus_zone | Outdoor temperature minus target-zone temperature |
+| neighbor_minus_zone | Neighbor temperature minus target-zone temperature |
+| HVAC energy outcome | Endpoint preceding-interval kWh minus initial preceding-interval kWh; not zone energy or total horizon energy |
+| PMV | Defined for a zone only when occupancy is known and positive |
+| prediction | One endpoint response, e.g. increase ≥ tolerance over two steps |
+
+### Verification algorithm and outcome classification
+
+`hypothesis_verifier.py` evaluates each condition using the specified statistic, comparison and threshold, storing actual samples, result and units. It then compares the observed signed endpoint change against the hypothesis. A small floating-point comparison tolerance handles representation artifacts, not sensor accuracy. Each evaluation gets a deterministic ID from hypothesis and window indices.
+
+| Outcome | Rule | Registry effect |
+|---|---|---|
+| supported | Guards all satisfied; directional response reaches its expected threshold, or stable lies within tolerance | Increment support |
+| contradicted | Guards all satisfied; opposite directional response reaches threshold, or a stable prediction exceeds its tolerance | Increment contradiction |
+| inconclusive | Guards all satisfied, but directional change is between positive/negative thresholds | Increment inconclusive |
+| ineligible | Complete required data but at least one eligibility guard fails | Increment ineligible only |
+| missing_data | Missing required frames/guard data/outcome or PMV at unoccupied/unknown endpoints | Increment missing only |
+
+Missing-data takes priority over a failed guard when both occur. No causal certainty is inferred. After an eligible evaluated window, the next eligible window must begin at or after the previous one's end, avoiding double-counting the same action transitions. They can share an endpoint; non-overlap does not establish statistical independence. Missed/ineligible windows do not consume the non-overlap interval. Idempotent per-hypothesis progress and evidence IDs prevent counting the same window twice. The registry labels initial evidence as provisional; by default three same-direction non-overlapping windows without opposing evidence are labeled supported/contradicted, both directions produce mixed_evidence, and inconclusive-only evidence is inconclusive. These are operational labels, not statistical confidence or causal confirmation; keep thresholds constant within an episode and sensitivity-test them.
+
+### Registry and descriptive dynamics
+
+`hypothesis_registry.py` now stores `operational_frames` (one compact snapshot per step), `verification_events` (exact condition samples, outcome endpoints/delta, disposition and reason), `verification_progress` and per-hypothesis counters. Earlier Component 2.1 JSON registries migrate additively; existing hypothesis identity and original content are unchanged. Persistence remains atomic, assumes one writer per episode, and does not silently erase evidence. History buffer is bounded but the disk-based episode audit grows with operation; full atomic JSON rewrites and long-running archive/compaction cost must be evaluated before deployment. Use actual episode/run scope and point mappings.
+
+Python also provides `summarize_window`: per-zone temperatures, occupancy, dampers, actual HSP/CSP, target/neighbor humidity and PMV, system/weather observations, signed temperature gaps, start/end/delta, min/max, largest observed adjacent-step change and missing counts. System energy over the window sums only preceding-interval readings at t+1..t+h if all are known. These are purely descriptive values to help identify rapid transitions, lag and potentially competing conditions; they do not attribute a heat flux.
+
+## Component 4. Evidence-guided LLM thermodynamic diagnosis and refined inference
+
+### Role, input and output
+
+`diagnosis_prompt.md` is a dedicated system prompt. The LLM acts as a building-physics researcher and HVAC supervisory-control diagnostician, with the future control objective of minimizing energy while maintaining occupied-zone PMV. It receives compact JSON (not an unstructured dump), with:
+
+- The original hypothesis, exact KG citations, Python eligibility checks, observed response, status and aggregate counts.
+- Up to three recent completed test windows per case, including contrasting evidence where available.
+- Current rolling observations and corresponding historical frames of the cited tests, with actual action sequence aligned separately; no forecasts, future observations, proposed actions, fitted parameters, hidden simulator state or executed control recommendations.
+- Deterministic window-dynamics summary for every cited test, including observed transient changes, weather, occupancy, individual and shared-system context, signed interzone gaps, actions and aggregate energy.
+- An expanded target-zone KG retrieval. The optional **focus_zones** and per-call config on `KGContextRetriever.retrieve` preserve the mandatory building-wide topology and all controlled-zone observations while allocating detailed packet budget to diagnostic target zones. This exposes alternative mechanisms beyond the original hypothesis and explicitly reports pathway coverage. Prior original exact citations remain available if not part of the new slice. Normal Component 2 retrieval behavior/default prompt is unchanged.
+
+The prompt instructs the LLM to cross-check predicted versus observed response, consider all eight categories and interacting influences (solo and interzone solar, envelope, materials, lag, gains, air exchange, shared HVAC/reheat and location/weather), rank plausible explanations by the supplied evidence, and preserve Python verdicts. Distinguish observed outcomes from physical metadata, competing interpretations and unknowns. Example: a cool adjacent zone and a shared wall make heat transfer a plausible explanation, not a measurement of interzone heat flow. Residual HVAC cooling and shading could also explain it. No invented thermal coefficients, delivered capacity, future inputs or causal claims. The original hypothesis object contract is appended to the dedicated prompt so the optional new test uses exactly the same schema.
+
+| Diagnostic output | Purpose |
+|---|---|
+| hypothesis_id and evidence_ids | Trace all supplied verification windows, no cherry-picking |
+| findings | 1–4 ranked explanations with category, assessment (consistent_with_data / competing_explanation / unresolved), exact KG triples and exact observations referenced by evidence ID, step, mapped metric, zone/neighbor and numeric value |
+| refined_inference | Concise conditional synthesis, maximum 320 characters |
+| uncertainty | Remaining competing explanations or needed discriminating evidence, maximum 220 characters |
+| control_relevance | Conditional implication for future action reasoning, maximum 200 characters; no setpoint command |
+| refinement | Null or one distinct prospective hypothesis object for the same zone, validated against Component 2.1 schema |
+
+`hypothesis_diagnosis.py` applies deterministic checks to the output: requested IDs, all supplied evidence IDs, actual graph triples in expanded retrieval or original evidence, physical predicate for resolved findings, observed point mapping and exact time-window/value citations (tiny numerical representation tolerance), no endpoint applied action, null only for unresolved missing observation. It rejects invented citations or malformed outputs. This proves citation fidelity, not the semantic truth of the LLM's explanation. Invalid optional refinements are dropped with a recorded reason; valid diagnostic notes are retained separately. No original hypothesis, verification event, count or status is rewritten by the diagnostic LLM.
+
+### Scheduling, evidence lineage and handoff
+
+A new contradiction is eligible for immediate diagnosis. Mixed supporting/contradicting evidence is highest priority; repeated supporting/inconclusive evidence becomes eligible at two non-overlapping windows by default. At most three hypotheses per call, up to three windows each, and a per-hypothesis cooldown of four steps; previously diagnosed evidence is not repeatedly processed. All are configurable initial defaults. The diagnostic graph budget is 100,000 bytes, packet cap 20 per focused zone, total model input budget 200,000 bytes (not token counts). Lower-priority cases are deferred if budget insufficient; a single over-budget case logs a failure and retries only after cooldown. Malformed/API failures are logged with no new hypothesis; an invalid refined test does not discard a valid diagnostic note. Use provider-supported output-token configuration for live models. Evaluate prompt efficiency in future experiments.
+
+The registry stores separate `diagnoses` and `diagnosis_events`, exact citations, source IDs, prompt/response hashes, latency/token usage when available and the new test disposition. A novel valid refined test is added with parent_hypothesis_id, source_diagnosis_id, creation step/time and **unverified** status, zero evidence counts. If the identical test already exists it is linked, not duplicated; capacity does not silently evict old tests. A refined test can be independently verified only on subsequent completed transitions, never the evidence that motivated its creation. The parent is retained for comparative support/contradiction. `registry.diagnostic_insights(zone, limit)` provides a compact read-only handoff including conditional inference, uncertainty, control relevance, source evidence, parent counts and refinement/test status. Component 5 will decide how to select and use applicable insights, not implemented here.
+
+### Files and reproducibility
+
+| File | Responsibility |
+|---|---|
+| `src/thermollm/operational_history.py` | Causal rolling observation/action alignment, metric abstraction and descriptive dynamics |
+| `src/thermollm/hypothesis_verifier.py` | Deterministic prospective verification, window disposition, de-duplication and status labeling |
+| `src/thermollm/diagnosis_prompt.md` | Concise evidence-grounded thermodynamic diagnostic prompt |
+| `src/thermollm/hypothesis_diagnosis.py` | Diagnostic scheduling, focus KG query, structured evidence context, LLM response validation and refinement |
+| `src/thermollm/hypothesis_registry.py` (updated) | Atomic operational ledger, counts, diagnostic/refinement lineage and bounded insight handoff |
+| `src/thermollm/kg_retriever.py` (updated) | Optional focused retrieval and per-call budget for diagnostic alternative pathways |
+| `tests/test_hypothesis_verification_diagnosis.py` | Actual five-zone graph with illustrative traces and mocked diagnostic LLM; alignment, classification, repeatability, no overlap/future leakage, citations, budget, lineage |
+| `examples/verification_diagnosis_demo.py` | Reproducible 10:00–10:30 mock demonstration |
+
+Run from repository root:
+
+```bash
+python -m examples.verification_diagnosis_demo
+python -m unittest discover -s tests -v
+```
+
+Illustrative demonstration starts from the supplied real snapshot at step 40 (Zone 2 temperature 29.9998°C, strong solar, Arizona location), with hypothetical subsequent readings of 29.6°C and 29.3°C and explicitly mocked actual [12,30] setpoints. The original +0.2°C prediction under strong solar and relaxed cooling is **contradicted** by an observed -0.6998°C change in this constructed sequence. A mock diagnostic cites the actual shared interface and colder core neighbor, considers alternative explanations and appends an unverified refined conditional test restricting initial neighbor temperature gap. This validates mechanics only, not empirical building behavior, live model quality or controller performance. Existing simulator/controller/baselines remain unchanged.
+
+Integration order for later caller, at pre-action t:
+```python
+# Each object created once per episode; registry path is episode-specific.
+retrieved = retriever.retrieve(current_by_ref, active_epw_filename, current_timestamp)
+history.observe(step, retrieved)
+verification = verifier.run(history, step)
+generation = generator.run(retrieved, step)
+diagnosis = diagnostician.run(retrieved, history, step)
+# Component 5 reads appropriate insights and selects validated actions (future work).
+insights = registry.diagnostic_insights(zone_id, limit=3)
+# After simulator/BMS confirms action actually applied:
+history.record_applied(step, actual_applied_by_zone)
+```
+
+The live LLM diagnostic callable can use the same existing `chat_completion_adapter(client, model, **model_kwargs)` as Component 2.1. There is no new training, forecaster, calibrated thermal model or API credential requirement in the deterministic verification. No actual LLM call was made in tests; manually crafted mock responses show what the validated output contract accepts. A scientific evaluation must quantify eligible-window coverage, prospective prediction accuracy, hypothesis refinement improvements, citation/physical relevance, confounding, token cost, cross-building generalization and ultimately control outcomes. Non-overlap is not statistical independence; diagnostic consistency is not causal identification. Performance gains remain unproven.
+
 ## Change log
 
 ### Component 1
@@ -416,3 +528,9 @@ Run `python -m unittest discover -s tests -v`. The tests use the actual 7,306-tr
 - Added the graph-grounded 10:00 mock example and regression tests.
 - Kept the prior controller, KG and retrieval unchanged. No live LLM experiment, verification, diagnosis or action selection was implemented.
 - Next: align rolling operational transitions and evaluate eligible hypothesis tests (Component 3).
+
+### Components 3 and 4
+- Added causal history/action alignment, deterministic conditional hypothesis verification, non-overlapping prospective tests and auditable evidence ledger.
+- Added dedicated evidence-grounded diagnostic prompt, focused KG enrichment, descriptive dynamics, citation checks, diagnosis scheduling and version-linked refined hypotheses.
+- Added mock example and automated regression tests, with original controller and KG source unchanged.
+- Next: discuss Component 5 (future action-impact assessment and supervisory decision).
