@@ -16,7 +16,7 @@ The agreed sequence is:
 | 2.1. KG-grounded hypothesis generation and initial registry | Implemented; tested with real retrieved context and mock LLM | Generate falsifiable, graph-linked conditional tests and persist them |
 | 3. Operational evidence extraction and hypothesis verification | Implemented; tested with aligned illustrative traces | Align actual applied actions and observed transitions, evaluate conditional tests and evidence counts |
 | 4. Discrepancy diagnosis and refined inference | Implemented; tested against actual retrieved KG and mock LLM | Explain contrasting evidence, track competing mechanisms and append prospective refined tests |
-| 5. Action-impact assessment and supervisory decision | Planned | Select a feasible control plan based on current evidence; execute first step and repeat |
+| 5. Action-impact assessment and supervisory decision | Implemented; mock-tested, opt-in Sinergym bridge | Retrieve applicable evidence, optionally compare three candidate pairs and/or plan five steps, validate and execute current action |
 | 6. Evaluation and ablations | Planned | Isolate graph information, retrieval, evidence verification and control effects; test cross-building transfer |
 
 The design currently excludes future weather/occupancy forecasts, offline controller learning, and fitted RC thermal coefficients. Qualitative action-impact assessments will require validation against actual outcomes. No improvement in control performance, causal identifiability, or transfer is claimed from the static graph alone.
@@ -501,6 +501,96 @@ history.record_applied(step, actual_applied_by_zone)
 
 The live LLM diagnostic callable can use the same existing `chat_completion_adapter(client, model, **model_kwargs)` as Component 2.1. There is no new training, forecaster, calibrated thermal model or API credential requirement in the deterministic verification. No actual LLM call was made in tests; manually crafted mock responses show what the validated output contract accepts. A scientific evaluation must quantify eligible-window coverage, prospective prediction accuracy, hypothesis refinement improvements, citation/physical relevance, confounding, token cost, cross-building generalization and ultimately control outcomes. Non-overlap is not statistical independence; diagnostic consistency is not causal identification. Performance gains remain unproven.
 
+## Component 5. Evidence-grounded qualitative action-impact assessment and control
+
+### Research design and scope
+
+The final supervisory LLM receives current building observations, the physical KG, rolling operational evidence and condition-relevant hypotheses/diagnoses. It optionally generates and evaluates three distinct continuous candidate [HSP,CSP] pairs per zone, then selects coordinated current actions in the **same control LLM call**. Candidate generation is dynamic and state-specific: no fixed mild/moderate/strong categories, predetermined action grid, or mandatory relax/maintain choice. The selected action is an exact evaluated pair. Candidate effects are qualitative, conditional assessments, not counterfactual simulations, calibrated predictions, measured energy savings or an MPC optimizer. No forecast, fitted thermal model, new training or additional predictive agent is introduced.
+
+The two independent switches are deliberately orthogonal to isolate their value:
+
+| Impact assessment | Five-step planning | Required output |
+|---|---|---|
+| Off | Off | Direct current pair per zone |
+| On | Off (default revised) | Three distinct candidate assessments per zone; selected current pair |
+| Off | On | Direct current pair plus provisional four subsequent pairs |
+| On | On | Three candidate assessments, selected current pair plus provisional four subsequent pairs |
+
+The incoming observation/graph/evidence payload and common role/goal/constraints are identical for a matched state and registry; only mode-specific instructions and output fields change. In closed-loop experiments trajectories and learned operational evidence can differ because actions differ. Do not claim identical evidence across divergent trajectories. Fixed-state comparisons can isolate prompt effects; run all four closed-loop arms with identical simulator, model, seeds, budgets, fallback and other configurations. Default revised mode is impact on, five-step off. The latter is an experimental option, not a performance claim.
+
+### Input selection and relevance
+
+`control_context.py` builds one structured JSON payload from the actual Component 2 retrieval, current plus last ten observed frames with actual accepted actions, and selected registry records. All controlled zones, global weather/system energy and building topology remain present. The custom PMV metadata is explicitly supplied (air temperature equals mean radiant temperature, RH 40%, air speed 0.15 m/s, met 1.1, clothing 0.5 clo in June–September otherwise 1.0); for the EnergyPlus PMV source this custom assumption block is null. PMV is defined only for occupied zones and positive PMV is warm. Action bounds and deadband accompany the input. All observations are pre-action, prior energy is preceding-interval kWh.
+
+For each zone:
+
+1. Retrieve up to three hypotheses, ranked by failed current guards, matching current guards, number of supported/contradicted windows, recency and stable ID. Check start and throughout guards against the current reading as a **partial relevance check**, not confirmation that future conditions will hold. Action-dependent and change guards are unknown future. Missing values are unknown. Retain contrary and inconclusive evidence, not only successes; include up to two recent eligible windows, prioritizing a contrasting result if available, with exact test conditions and observed endpoint response.
+2. Retrieve up to two recent relevant diagnostics according to parent/refinement relevance. Supply ranked findings with KG and operational citations, refined inference, uncertainty, control relevance, parent support/contradiction counts, refinement status and relevant verification windows. Unverified refinements are clearly marked, never treated as learned facts.
+3. Retrieve up to three completed observed one-step transitions from the episode archive where the target's actual action and both temperature observations exist. Rank on a deterministic pre-action distance using normalized temperature, outdoor-zone gap, direct solar, humidity, wind, occupancy, damper, PMV, active setpoints and neighboring temperature gaps. The fixed scales and missing-data penalties are explicit in code; default maximum distance 1.5, with preference for different actual target action pairs among eligible matches. These are relevance heuristics, not a learned similarity model or effect estimator. Each transition includes start/end zone and weather observations, neighboring temperatures, **entire recorded joint action**, observed target-temperature change and whole-system kWh at the endpoint. A missing action is not substituted. Different simultaneous actions and disturbances prevent causal comparison. No fabricated support when transitions are unavailable.
+4. Build allowed per-zone references to supplied KG entity IDs, hypothesis, diagnosis, verification and transition IDs. The validator checks reference existence, not the semantic validity of a claimed interpretation. Input/response budgets are byte/character engineering caps, not tokenizer limits. A budget failure triggers logged fallback rather than silent removal of zones from the context.
+
+The registry uses only the current episode and observations at or before the current decision; no use of future steps or previously unexecuted provisional plans. Historical similarity search is linear in the episode archive; larger buildings and long-running systems need benchmarking/indexing and eventual archive compaction. Window support/contradiction and diagnostics remain provisional observational evidence.
+
+### Dedicated control prompt and contracts
+
+`control_prompt.md` supplies a common concise role (constraint-aware building thermal engineer and supervisory HVAC controller), energy/occupied-PMV objective, temporal/physical context descriptions and control principles. It explicitly asks to reason about transient behavior, solar/weather, construction, inertia, adjacency, internal gains, infiltration, dampers, shared equipment, previous actions and conflicting evidence. Do not infer delivered heat from setpoint/damper, interpret aggregate energy as zone energy, or invent forecasts, numeric action outcomes or causal certainty. Prioritize timely recovery for occupied discomfort and otherwise stable low-demand actions. Consider conditional delayed consequences over 15–60 minutes while selecting a 15-minute action. Realized response must be verified with the next observations.
+
+`control_decision.py` appends only the necessary mode-specific instructions and validates strict JSON. Common fields: `actions` (all controlled stable zone IDs mapped to one current pair), `justification` (concise summary plus allowed evidence_refs), and `coordination` (short joint-system rationale).
+
+With impact on, require `candidate_assessments` (exactly three distinct feasible A/B/C pairs per zone, each with qualitative thermal_response, comfort_risk, relative_energy, cross_zone_effect, evidence_refs and uncertainty) and `selected_candidate` (exactly one ID per zone). The model proposes pairs itself, taking into account relevance, conditions and the other zones' intended actions; Python checks distinctness, IDs, feasible bounds and exact equality of the chosen pair to the assessed alternative. No independently simulated candidate outcomes or guarantees of joint optimality.
+
+With five-step on, require `five_step_plan` (exactly five pairs per zone); index zero must equal the selected current pair. Remaining four pairs are provisional and are **never** applied without a new decision. With planning off, no plan field or extra future actions are permitted. With impact off, no candidate fields are permitted. All four modes require the same action bounds and strict output schema. The experiment may use continuous numeric pairs (no rounding to a fixed action grid). Default HSP range [12,23.25], CSP [23.25,30], strict HSP<CSP and configurable minimum deadband 0.25°C for revised arms. Setting THERMOLLM_MIN_DEADBAND=0 matches the legacy strict inequality convention. Do not change this between ablation arms. The parser refuses nonfinite values, booleans, duplicate JSON keys/pairs, missing/extra zones, invalid evidence refs, invalid bounds, inconsistent selection, invalid future plan or unexpected output fields. No silent clipping, no second control call or re-request on failure.
+
+### Runtime integration with the existing controller
+
+`revised_runtime.py` connects all Components 1–5 to the existing `src/thermollm/controller.py` simulation loop when explicitly enabled. The default legacy script remains unchanged in its control method, five-step output contract, and baseline run naming. The existing EnergyPlus/Sinergym dependencies are still required for an actual run. The new opt-in bridge uses the actual active EPW path obtained after env.reset(), exact KG zone labels mapped to actual controller order, and a fresh run-scoped registry. It fails setup if the site/zone mapping is not compatible. The currently integrated executable still has the original five-zone environment ID, zone names, action order, and runperiod; cross-building executable adaptation/evaluation is not claimed. The generic retrieval, hypothesis, evidence and decision modules are zone-ID based.
+
+At pre-action t: retrieve KG, observe current, verify completed windows, run hypothesis generation/diagnosis only when due, retrieve applicable context, request **one** control completion (both impact and final selection in that call), validate, execute first pair. Separate earlier generation/diagnosis calls can occur when due; this is not a claim that the entire framework has only one call at every step. A control API error, context-budget/validation error or incomplete response triggers existing rule-based PMV-aware fallback (with the same revised action constraints), without re-request. If API disabled the deterministic fallback runs and no auxiliary API calls occur. Record the actual Sinergym-reported action vector only when a completed nontruncated transition increments the timestep; the underlying environment's `info["action"]` reports its accepted command, not independently metered delivered thermal energy. No-transition truncated calls are not counted as completed revised control steps. Actual logged fallback actions are eligible operational evidence. At final successful transition the endpoint is verified without generating a new action. Time/alignment errors are explicit; no fabricated action or history values.
+
+The runtime writes the episode hypothesis_registry.json, retains exact control prompts/raw responses/structured assessments in existing llm_prompt_io.jsonl, and writes auxiliary_llm_io.jsonl with exact hypothesis/diagnostic prompts, raw output, errors, usage metadata and latency, independently of the control-call log. The performance JSON contains revised flags, registry and log paths, separate auxiliary usage and all known input/output token counts and configured-rate costs. The legacy operational summary still measures **control calls only**; use revised_framework for end-to-end overhead, treating unknown costs as unknown. Same model/client and configured model settings for all calls. Raw logs can contain building telemetry and should be stored appropriately. Default output-token limit is the existing AGENT_MAX_TOKENS setting, not a guarantee of a complete response; especially benchmark 15-zone impact output.
+
+### Run commands
+
+From repository root with the original Sinergym/EnergyPlus environment, model credentials and dependencies configured (existing source defaults select the five-zone Arizona test):
+
+```bash
+# Revised main method: explicit impact, current action only
+THERMOLLM_REVISED=1 THERMOLLM_ACTION_IMPACT=1 THERMOLLM_FIVE_STEP_PLAN=0 python src/thermollm/controller.py
+# Direct action ablation (same context, no candidate field)
+THERMOLLM_REVISED=1 THERMOLLM_ACTION_IMPACT=0 THERMOLLM_FIVE_STEP_PLAN=0 python src/thermollm/controller.py
+# Explicit impact and five-step planning
+THERMOLLM_REVISED=1 THERMOLLM_ACTION_IMPACT=1 THERMOLLM_FIVE_STEP_PLAN=1 python src/thermollm/controller.py
+# Direct action with five-step planning
+THERMOLLM_REVISED=1 THERMOLLM_ACTION_IMPACT=0 THERMOLLM_FIVE_STEP_PLAN=1 python src/thermollm/controller.py
+# No API smoke run; exercises bridge and deterministic fallback
+THERMOLLM_REVISED=1 USE_LLM_API=0 MLFLOW_ENABLED=0 DEBUG_PRINT=0 python src/thermollm/controller.py
+# Legacy default
+python src/thermollm/controller.py
+```
+
+Optional env overrides: THERMOLLM_PHYSICS_KG (validated building TTL), THERMOLLM_MIN_DEADBAND, THERMOLLM_CONTROL_CONTEXT_BYTES. These are global for revised arms. Standard original model/credentials settings still apply. Keep all constants, seeds and episode lengths fixed for comparison.
+
+### Files and tests
+
+| File | Responsibility |
+|---|---|
+| `src/thermollm/control_prompt.md` | Shared evidence-grounded control role, goal and physical/temporal reasoning instructions |
+| `src/thermollm/control_context.py` | Current guard checks, bounded hypothesis/diagnosis retrieval, similar actual transitions, common context and reference IDs |
+| `src/thermollm/control_decision.py` | Independent flags, mode-specific prompts, strict JSON validation and current/provisional plan contract |
+| `src/thermollm/revised_runtime.py` | End-to-end orchestration, zone mapping, actual action alignment and auxiliary model logging |
+| `src/thermollm/controller.py` (updated) | Opt-in execution path retaining original control, fallback, monitoring and reporting |
+| `tests/test_control_component.py` | Four switches, identical context, strict candidate/plan/reference/deadband checks, completed transitions, runtime mapping and auxiliary log |
+| `examples/control_step40_demo.py` | Mock example on actual graph and supplied 10AM snapshot, with both independent switches |
+
+```bash
+python -m examples.control_step40_demo
+python -m examples.control_step40_demo --direct --five-step
+python -m unittest discover -s tests -v
+```
+
+The demonstration compiles the actual 7,306-triple graph and uses the supplied 10:00 observation, e.g. Zone 2 is occupied with PMV +1.376. It validates manually constructed mock candidate assessments and action pairs. The example is not an LLM-generated optimal action or an executed EnergyPlus result. No full simulator/live model call was performed in the test environment; the executable integration is syntax-checked, the bridge is tested with real KG plus illustrative traces and mocked API responses. Before experimental claims, run the simulator smoke test in the existing EnergyPlus environment, check time/active-setpoint mapping, verify actual model output validity, evaluate action ranking usefulness and performance, cost, latency and cross-building portability. No forecast, fitted model or causal counterfactual guarantee is added. The implemented research method still needs controlled ablations and statistical evaluation.
+
+
 ## Change log
 
 ### Component 1
@@ -534,3 +624,9 @@ The live LLM diagnostic callable can use the same existing `chat_completion_adap
 - Added dedicated evidence-grounded diagnostic prompt, focused KG enrichment, descriptive dynamics, citation checks, diagnosis scheduling and version-linked refined hypotheses.
 - Added mock example and automated regression tests, with original controller and KG source unchanged.
 - Next: discuss Component 5 (future action-impact assessment and supervisory decision).
+
+### Component 5
+- Added condition-relevant operational evidence retrieval, dedicated control prompt, independent impact and five-step switches, and strict action/plan validation.
+- Connected the revised framework to the original five-zone Sinergym executable via explicit opt-in runtime, with original fallback and separate auxiliary call logging.
+- Added actual-graph mock control example and all-mode regression tests.
+- Next: run full simulator smoke tests, matched ablations and cross-building evaluation (Component 6).

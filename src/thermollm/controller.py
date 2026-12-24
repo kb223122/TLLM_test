@@ -90,7 +90,17 @@ TOTAL_CONTROL_STEPS = control_steps_from_runperiod(BUILDING_CONFIG)
 STEP_DURATION_MIN = 15
 STEP_HOURS = STEP_DURATION_MIN / 60.0
 MAX_HISTORY = 10
-PLAN_HORIZON = 5  # Current step plus the next four 15-minute steps.
+def _enabled(name: str, default: str) -> bool:
+    value = os.environ.get(name, default).strip().lower()
+    if value not in {"0", "1", "false", "true", "no", "yes"}:
+        raise ValueError(f"{name} must be a boolean flag")
+    return value in {"1", "true", "yes"}
+
+# Opt-in revised framework. Legacy experiments remain unchanged by default.
+REVISED = _enabled("THERMOLLM_REVISED", "0")
+IMPACT_ENABLED = _enabled("THERMOLLM_ACTION_IMPACT", "1")
+FIVE_STEP_ENABLED = _enabled("THERMOLLM_FIVE_STEP_PLAN", "0")
+PLAN_HORIZON = 5 if not REVISED or FIVE_STEP_ENABLED else 1
 SUMMER_MONTHS = {6, 7, 8, 9}
 ZONE_NAMES = ["SPACE1-1", "SPACE2-1", "SPACE3-1", "SPACE4-1", "SPACE5-1"]
 
@@ -105,6 +115,8 @@ MODEL = os.environ.get("AGENT_OPENAI_MODEL", "gpt-6-sol")
 RUN_TS = datetime.now().strftime("%Y%m%d_%H%M%S")
 MODEL_TAG = re.sub(r"[^A-Za-z0-9_-]+", "_", MODEL)
 ENV_NAME = f"{MODEL_TAG}_Arizona_sumWEEK_JUNE7days_BRICK_5zone_VAV_PMV_5stepPLAN_{RUN_TS}"
+if REVISED:
+    ENV_NAME = f"{MODEL_TAG}_ThermoLLM_revised_impact{int(IMPACT_ENABLED)}_plan{PLAN_HORIZON}_{RUN_TS}"
 SAFE_ENV_NAME = re.sub(r"[^A-Za-z0-9_-]+", "_", ENV_NAME).strip("_")
 OUT_DIR = os.path.join(SCRIPT_DIR, f"llm_custom_CSV_{SAFE_ENV_NAME}")
 METRICS_DIR = os.path.join(OUT_DIR, "metrics")
@@ -718,10 +730,19 @@ if USE_LLM_API and OpenAI is None:
     raise RuntimeError("Install openai or set USE_LLM_API=0 for smoke testing.")
 
 brick_context.hop.point_details = brick_context.point_details_with_step_context
-ttl_path = brick_context.resolve_ttl_path()
-brick_graph = RDFGraph()
-brick_graph.parse(ttl_path, format="turtle")
-print(f"[BRICK] ttl={ttl_path} | triples={len(brick_graph)}")
+if REVISED:
+    sys.path.insert(0, str(SRC_DIR))
+    from thermollm.revised_runtime import RevisedRuntime, LoggedAuxiliaryModel
+    from thermollm.control_decision import ControlConfig
+    from thermollm.control_context import ControlContextConfig
+    ttl_path = Path(os.environ.get("THERMOLLM_PHYSICS_KG", str(
+        SRC_DIR.parent / "environment/sinergym-source/sinergym/data/buildings/5ZoneAutoDXVAVnw_physics.ttl")))
+    brick_graph = None
+else:
+    ttl_path = brick_context.resolve_ttl_path()
+    brick_graph = RDFGraph()
+    brick_graph.parse(ttl_path, format="turtle")
+    print(f"[BRICK] ttl={ttl_path} | triples={len(brick_graph)}")
 
 client = OpenAI(api_key=OPENAI_API_KEY) if USE_LLM_API else None
 if MLFLOW_ENABLED:
@@ -743,6 +764,30 @@ if missing_pmv:
     env.close()
     raise ValueError(f"Missing {PMV_SOURCE} PMV observations: {missing_pmv}")
 obs, info = env.reset(seed=0)
+revised = None
+auxiliary = None
+if REVISED:
+    try:
+        # Resolve the actual selected EPW after reset, never infer it from ENV_ID.
+        active_weather = env.get_wrapper_attr("weather_path")
+        model_kwargs = {"temperature": TEMPERATURE}
+        if REASONING_EFFORT is not None:
+            model_kwargs["reasoning_effort"] = REASONING_EFFORT
+        token_key = "max_completion_tokens" if MODEL.lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")) else "max_tokens"
+        model_kwargs[token_key] = MAX_TOKENS
+        auxiliary = LoggedAuxiliaryModel(client, MODEL, model_kwargs,
+            Path(PROMPTS_DIR) / "auxiliary_llm_io.jsonl") if USE_LLM_API else None
+        revised = RevisedRuntime(kg_path=ttl_path, weather_filename=active_weather, zone_names=ZONE_NAMES,
+            output_dir=OUT_DIR, scope=SAFE_ENV_NAME,
+            control_config=ControlConfig(action_impact=IMPACT_ENABLED, five_step_planning=FIVE_STEP_ENABLED,
+                hsp_min=HSP_MIN, hsp_max=HSP_MAX, csp_min=CSP_MIN, csp_max=CSP_MAX,
+                min_deadband=float(os.environ.get("THERMOLLM_MIN_DEADBAND", "0.25")), pmv_source=PMV_SOURCE),
+            context_config=ControlContextConfig(max_input_bytes=int(os.environ.get("THERMOLLM_CONTROL_CONTEXT_BYTES", "240000"))),
+            auxiliary=auxiliary)
+        print(f"[REVISED] KG={ttl_path} | EPW={revised.weather} | impact={IMPACT_ENABLED} | horizon={PLAN_HORIZON}")
+    except Exception:
+        env.close()
+        raise
 
 
 # =============================================================================
@@ -769,7 +814,7 @@ invalid_actions = 0
 llm_failures = 0
 total_reward = 0.0
 run_t0 = time.perf_counter()
-phase = "brick_spatiotemporal_context"
+phase = "revised_evidence_grounded_control" if REVISED else "brick_spatiotemporal_context"
 
 
 # =============================================================================
@@ -787,10 +832,23 @@ try:
         current_label = brick_context.current_time_label(obs_dict, step)
 
         current_by_ref = current_values_with_occupied_pmv(obs_dict)
-        runtime_data = runtime_payload(current_by_ref, history_by_ref, step, current_label, history_meta)
-        context_text = brick_context.build_clean_context(brick_graph, runtime_data)
-        user_content = build_user_prompt(step, current_label, context_text)
-        system_content = SYSTEM_PROMPT
+        context_error = None
+        revised_output = None
+        if revised is not None:
+            try:
+                messages, control_payload = revised.prepare(step, current_by_ref, ts_now.isoformat())
+                system_content, user_content = messages[0]["content"], messages[1]["content"]
+                context_text = user_content
+            except Exception as exc:
+                # Never submit a partial/invalid context as if it were a valid control input.
+                context_error = f"{type(exc).__name__}: {exc}"
+                system_content, user_content, context_text = "", "", ""
+                print(f"[REVISED context] step={step}: {context_error}")
+        else:
+            runtime_data = runtime_payload(current_by_ref, history_by_ref, step, current_label, history_meta)
+            context_text = brick_context.build_clean_context(brick_graph, runtime_data)
+            user_content = build_user_prompt(step, current_label, context_text)
+            system_content = SYSTEM_PROMPT
 
         graph_retrieval_rows.append(
             {
@@ -813,7 +871,7 @@ try:
         finish_reason: Optional[str] = None
         step_api_cost: Optional[float] = None
         cost_source: Optional[str] = None
-        api_attempted = bool(USE_LLM_API and client is not None)
+        api_attempted = bool(USE_LLM_API and client is not None and context_error is None)
         active_op_row = {
             "step_number": step, "timestamp": ts_now.isoformat(), "requested_model": MODEL,
             "response_model": None, "generation_id": None, "temperature": TEMPERATURE,
@@ -877,11 +935,18 @@ try:
                 if llm_t0 is not None:
                     llm_latency_sec = time.perf_counter() - llm_t0
         else:
-            active_reason = "api_disabled"
+            active_reason = f"context_error:{context_error}" if context_error else "api_disabled"
 
         proposed_plan: Dict[str, List[List[float]]] = {}
         if api_success is True:
-            zone_reasoning, proposed_plan, validation_error = parse_llm_response(raw)
+            if revised is not None:
+                try:
+                    zone_reasoning, proposed_plan, revised_output = revised.parse(raw, finish_reason)
+                    validation_error = None
+                except Exception as exc:
+                    zone_reasoning, proposed_plan, validation_error = {}, {}, str(exc)
+            else:
+                zone_reasoning, proposed_plan, validation_error = parse_llm_response(raw)
             if validation_error:
                 active_reason = f"invalid_output:{validation_error}"
                 invalid_actions += 1
@@ -897,6 +962,16 @@ try:
         if fallback_activated:
             action_source = f"fallback_{active_reason.split(':', 1)[0]}"
             action_dict = fallback_action(obs_dict)
+            if revised is not None:
+                # Preserve fallback behavior, while enforcing the same revised deadband.
+                from thermollm.control_decision import validate_pair
+                for zi in range(1, len(ZONE_NAMES)+1):
+                    hkey, ckey = f"hsp_space{zi}", f"csp_space{zi}"
+                    try:
+                        validate_pair([action_dict[hkey], action_dict[ckey]], revised.control.cfg)
+                    except ValueError:
+                        action_dict[hkey], action_dict[ckey] = HSP_MIN, CSP_MAX
+                        validate_pair([action_dict[hkey], action_dict[ckey]], revised.control.cfg)
             action_plan = action_plan_from_action(action_dict)
             zone_reasoning = {
                 zone: f"Rule-based PMV-aware fallback: {active_reason}." for zone in ZONE_NAMES
@@ -940,6 +1015,10 @@ try:
             "output_valid": output_valid, "fallback_activated": fallback_activated,
             "action_source": action_source, "fallback_reason": active_reason or None,
         }
+        if revised is not None:
+            active_prompt_record.update(revised_control_output=revised_output,
+                action_impact_enabled=IMPACT_ENABLED, five_step_planning_enabled=FIVE_STEP_ENABLED,
+                revised_stage_events=revised.last_stage, context_error=context_error)
         prompt_io_records.append(active_prompt_record)
         write_prompt_jsonl(prompt_io_records)
 
@@ -954,7 +1033,7 @@ try:
             for zone in ZONE_NAMES:
                 print(f"\n--- {zone} ---")
                 print(zone_reasoning.get(zone, "").strip() or "[empty]")
-            print(f"\n--- five-step plan (only horizon 0 is applied at step {step}) ---")
+            print(f"\n--- {PLAN_HORIZON}-step plan (only horizon 0 is applied at step {step}) ---")
             for zi in range(1, 6):
                 zone = f"SPACE{zi}-1"
                 print(
@@ -976,6 +1055,24 @@ try:
         submitted_action = action_array(action_dict)
         active_op_row["submitted_action_json"] = json.dumps(action_dict)
         obs, reward, terminated, truncated, info = env.step(submitted_action)
+        if revised is not None:
+            # Vendored Sinergym returns its accepted action vector in info["action"].
+            # Discard truncated/no-transition calls, even if they echo a proposal.
+            completed = not truncated and int(info.get("timestep", -1)) == timestep + 1
+            try:
+                logged = revised.record_transition(step, info.get("action"), completed)
+                active_prompt_record["revised_applied_action_logged"] = logged
+                active_prompt_record["revised_reported_action_vector"] = info.get("action") if completed else None
+            except Exception as exc:
+                active_prompt_record["revised_action_log_error"] = str(exc)
+                print(f"[REVISED action log] step={step}: {exc}")
+            if not completed:
+                active_op_row.update(sim_step_completed=False, actual_action_json=None,
+                    applied_exactly_as_proposed=None, fallback_success=None)
+                active_prompt_record.update(actual_action=None, applied_exactly_as_proposed=None,
+                    revised_no_completed_transition=True)
+                write_operational_artifacts(operational_rows, prompt_io_records, len(step_log_rows))
+                break
         total_reward += float(reward)
         applied_exactly = bool(
             output_valid is True and np.array_equal(action_array(first_action_from_plan(proposed_plan)), submitted_action)
@@ -999,6 +1096,12 @@ try:
         if ts_after != expected_after:
             print(f"[TIME WARNING] step {step}: expected {expected_after.isoformat()} got {ts_after.isoformat()}")
 
+        if revised is not None and not truncated and (terminated or step+1 >= TOTAL_CONTROL_STEPS):
+            try:
+                active_prompt_record["revised_final_verification"] = revised.finalize_observation(
+                    step+1, current_values_with_occupied_pmv(obs_after), ts_after.isoformat())
+            except Exception as exc:
+                active_prompt_record["revised_final_verification_error"] = str(exc)
         post_power_w = float(obs_after.get("HVAC_electricity_demand_rate", 0.0) or 0.0)
         if np.isnan(post_power_w):
             post_power_w = 0.0
@@ -1040,6 +1143,10 @@ try:
             "llm_user_message": user_content[:100000],
             "raw_llm_response": raw[:12000],
         }
+        if revised is not None:
+            row.update(action_impact_enabled=IMPACT_ENABLED, five_step_planning_enabled=FIVE_STEP_ENABLED,
+                       revised_control_output=json.dumps(revised_output, ensure_ascii=True) if revised_output else None,
+                       revised_context_error=context_error)
         for zi in range(1, 6):
             row[f"HSP_applied_Z{zi}"] = action_dict[f"hsp_space{zi}"]
             row[f"CSP_applied_Z{zi}"] = action_dict[f"csp_space{zi}"]
@@ -1256,6 +1363,20 @@ finally:
                 "plots": plot_paths,
             },
         }
+        if revised is not None:
+            aux_summary = auxiliary.summary(OPENAI_INPUT_PRICE_PER_1M, OPENAI_OUTPUT_PRICE_PER_1M) if auxiliary else {
+                "attempted": 0, "completed": 0, "known_input_tokens": 0, "known_output_tokens": 0, "known_token_cost_usd": 0.0}
+            report["revised_framework"] = {
+                "action_impact_enabled": IMPACT_ENABLED, "five_step_planning_enabled": FIVE_STEP_ENABLED,
+                "plan_horizon": PLAN_HORIZON, "control_calls": sum(bool(r["api_attempted"]) for r in operational_rows),
+                "auxiliary": aux_summary,
+                "all_known_input_tokens": total_input_tokens + aux_summary["known_input_tokens"],
+                "all_known_output_tokens": total_output_tokens + aux_summary["known_output_tokens"],
+                "all_known_token_cost_usd": total_api_cost_usd + aux_summary["known_token_cost_usd"],
+                "note": "Known usage only; legacy llm_operational_summary is control-call-only. Unknown usage is not zero cost.",
+                "registry": str(revised.registry.path),
+                "auxiliary_prompt_log": str(auxiliary.path) if auxiliary else None,
+            }
         with open(PERFORMANCE_JSON, "w", encoding="utf-8") as handle:
             json.dump(report, handle, indent=2, ensure_ascii=True, default=str)
         print(f"[SAVED] {PERFORMANCE_JSON}")
@@ -1266,6 +1387,10 @@ finally:
             PERFORMANCE_JSON, PMV_SUMMARY_CSV, PMV_SUMMARY_TXT, action_traj_csv,
             obs_csv or "", *plot_paths,
         ]
+        if revised is not None:
+            artifacts.append(str(revised.registry.path))
+            if auxiliary and auxiliary.path.is_file():
+                artifacts.append(str(auxiliary.path))
         log_mlflow(performance_metrics, artifacts, step_log_rows, operational_result)
 
         print("\nLLM operational performance (all recorded steps)")
@@ -1273,3 +1398,4 @@ finally:
 
     except Exception as exc:
         print(f"[FINALIZE] metrics/MLflow finalization failed: {exc}")
+
