@@ -7,6 +7,14 @@ from time import perf_counter
 from .hypothesis_schema import (SCHEMA_VERSION, HypothesisValidationError, validate_hypothesis,
                                 require, canonical, digest, identity)
 from .hypothesis_registry import HypothesisRegistry
+from .hypothesis_schema import ANCHOR_PREDICATES, SITE_PREDICATES
+
+def hypothesis_contract():
+    fields = Path(__file__).with_name("hypothesis_contract.md").read_text(encoding="utf-8").strip()
+    predicates = {**ANCHOR_PREDICATES, "weather_location": SITE_PREDICATES}
+    rules = "\n".join(f"{category}: {', '.join(sorted(names))}" for category, names in predicates.items())
+    return fields + "\nAllowed anchor and active-site predicates by category:\n" + rules
+
 
 PROMPT_PATH=Path(__file__).with_name("hypothesis_prompt.md")
 
@@ -74,7 +82,7 @@ def zone_signature(c,z):
 class HypothesisGenerator:
     def __init__(self,complete,registry:HypothesisRegistry,config=None):
         self.complete=complete; self.registry=registry; self.cfg=config or HypothesisConfig()
-        self.system=PROMPT_PATH.read_text(encoding="utf-8").strip()
+        self.system=PROMPT_PATH.read_text(encoding="utf-8").strip()+"\nEach object has exactly:\n"+hypothesis_contract()
 
     def plan(self,result,step):
         c=result.context

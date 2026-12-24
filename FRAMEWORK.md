@@ -691,3 +691,10 @@ Run `python -m unittest discover -s tests -v` for regression tests. The context 
 - Added deterministic context reduction, evidence/reference checks and run provenance.
 - Added six regression tests for context isolation and independent decision switches.
 - Next: matched simulator experiments, live model smoke tests and cross-building evaluation.
+
+### Prompt and occupancy corrections for revised controllers
+
+- `controller.py` restores actual zone occupancy counts from the pre-action observation after the legacy adapter. Missing, negative or nonfinite counts yield unknown occupancy and PMV. Zero masks PMV. The original controller retains binary occupancy. Use the same revision across all three arms because this change affects verification guards and transition matching.
+- `hypothesis_prompt.md` specifies generation instructions. `diagnosis_prompt.md` retains required evidence IDs. The new `hypothesis_contract.md` defines the shared fields for new tests and optional refinements. Both Python builders use `hypothesis_contract()` in `hypothesis_generator.py`, which adds the predicate lists from `hypothesis_schema.py`. Keep the contract file alongside the prompts when deploying. Diagnosis no longer depends on a specific phrase in the generation prompt.
+- All three control prompts prioritize current measurements when insights conflict. In explicit impact mode `control_decision.py` asks for insufficient evidence when cross-zone interactions lack support. This is a prompt instruction, not an additional validation rule.
+- Before comparing runs, inspect occupancy counts, accepted hypotheses, diagnostic citations and fallback rates on Katana. Earlier test results predate these edits.

@@ -8,7 +8,7 @@ from math import isclose
 import json
 from .hypothesis_schema import (CATEGORIES, HypothesisValidationError, require, fields, bounded_text,
     scalar_equal, finite, check_metric, validate_hypothesis, canonical, digest, identity)
-from .hypothesis_generator import ModelReply, PROMPT_PATH
+from .hypothesis_generator import ModelReply, hypothesis_contract
 from .operational_history import metric_value, summarize_window
 from .retrieval_rules import RetrievalConfig
 from .kg_retriever import ContextBudgetError
@@ -85,7 +85,7 @@ class HypothesisDiagnostician:
         self.complete=complete; self.registry=registry; self.retriever=retriever
         self.cfg=config or DiagnosisConfig()
         # Share only the hypothesis object contract, not generation-stage input instructions.
-        contract=PROMPT_PATH.read_text().split("Each object has exactly:",1)[1].strip()
+        contract=hypothesis_contract()
         self.system=DIAGNOSIS_PROMPT.read_text().strip()+"\n\nRefinement object contract:\n"+contract
 
     def plan(self,step):

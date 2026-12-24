@@ -531,6 +531,14 @@ def current_values_with_occupied_pmv(obs_dict: Dict[str, float]) -> Dict[str, An
     """Feed selected PMV into existing Brick references, masking unoccupied zones."""
     current = brick_context.current_timeseries_values(obs_dict)
     for zi in range(1, 6):
+        if REVISED:
+            # The legacy adapter binarizes occupancy. Restore observed people for verification.
+            count = obs_dict.get(f"air_occ_space{zi}")
+            if count is None or not math.isfinite(float(count)) or float(count) < 0:
+                current[f"sinergym:air_occ_space{zi}"] = None
+                current[f"sinergym:pmv_space{zi}"] = None
+                continue
+            current[f"sinergym:air_occ_space{zi}"] = float(count)
         occ = float(current.get(f"sinergym:air_occ_space{zi}") or 0.0) > 0.0
         current[f"sinergym:pmv_space{zi}"] = (
             obs_dict.get(pmv_observation_name(zi)) if occ else "unoccupied"
