@@ -133,6 +133,18 @@ class ContextVariantTests(unittest.TestCase):
                     payloads.append(m[1]["content"])
                     if variant=="no_direct_kg": self.assertIn("No direct building graph",m[0]["content"])
                     if variant=="insights_only": self.assertIn("No direct KG, raw graph citations, rolling time-series history",m[0]["content"])
+                    for phrase in ("unverified: S=C=I=0", "inconclusive: S=C=0, I>0",
+                                   "provisionally_supported: 1<=S<3, C=0", "supported: S>=3, C=0",
+                                   "provisionally_contradicted: 1<=C<3, S=0", "contradicted: C>=3, S=0",
+                                   "mixed_evidence: S>0 and C>0", "default repetition threshold is 3",
+                                   "Hypothesis (H_ ID)", "Python verification (E_ ID)", "Diagnostic insight (D_ ID)",
+                                   "min_change", "current_guard_checks", "refinement_status",
+                                   "do not inherit the parent's evidence", "INDEPENDENT CONTROL JUDGMENT",
+                                   "optional supporting insights", "empty references are valid even when evidence is supplied"):
+                        with self.subTest(variant=variant,impact=impact,plan=plan,phrase=phrase):
+                            self.assertIn(phrase,m[0]["content"])
+                    self.assertEqual("T_ IDs refer" in m[0]["content"],variant!="insights_only")
+                    self.assertEqual("graph IDs refer" in m[0]["content"],variant=="full")
                     self.assertEqual("EXPLICIT IMPACT MODE" in m[0]["content"],impact)
                     self.assertEqual("FIVE-STEP MODE" in m[0]["content"],plan)
             self.assertEqual(len(set(payloads)),1)

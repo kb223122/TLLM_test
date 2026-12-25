@@ -8,6 +8,8 @@ ThermoLLM is an LLM-based controller for five-zone HVAC control. This repository
 
 See [FRAMEWORK.md](FRAMEWORK.md) for the living methodology, implementation record, reproducibility instructions and component status. Component 1 generates a building-physics KG from epJSON and static weather headers. All three revised controllers share the same scored KG retrieval; the hypothesis LLM receives the selected pathways in neutral zone/family/anchor order without numerical priority scores, while facts, observations, physical signals and selection reasons remain available. Scores remain in retrieval and audit records, and diagnosis and final control continue to use their existing contexts.
 
+All three revised final-control prompts define the seven registry statuses, default three-window repetition threshold, verification rules, diagnostic/refinement provenance and evidence IDs. The controller independently evaluates the observations and any directly available context; hypotheses and diagnoses are optional supporting insights, not commands or causal proof. The context ablations and control modes are unchanged.
+
 ## Repository layout
 
 - `src/thermollm/` — ThermoLLM controller and Brick context retrieval
