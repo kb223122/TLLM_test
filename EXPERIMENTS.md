@@ -1,0 +1,97 @@
+# ThermoLLM E1–E5 experiment guide
+
+Use the repository root as the working directory. All five entry points are under `src/thermollm/`. These are the matched experiments. The original `controller.py` and the earlier no-direct-KG and insights-only entry points retain their previous interfaces. Those two legacy projections still use upstream KG and history.
+
+| Arm | Entry point | Extra context beyond current readings |
+|---|---|---|
+| E1 | controller_revised_observation_only.py | None |
+| E2 | controller_revised_kg_only.py | Condition-selected physical KG |
+| E3 | controller_revised_history_only.py | Last N completed transitions |
+| E4 | controller_revised_kg_history.py | Both E2 and E3 |
+| E5 | controller_revised.py | E4 plus hypotheses, verification and diagnostic interpretations |
+
+## Start with an offline check
+
+Use Python 3.10+ in a compatible environment. Review dependency changes in a separate environment before changing a working HPC installation.
+
+```bash
+python -m pip install -r requirements-experiments.txt
+python -m unittest discover -s tests -v
+for file in controller_revised_observation_only controller_revised_kg_only controller_revised_history_only controller_revised_kg_history controller_revised
+do
+  THERMOLLM_EXECUTION_MODE=dry_run python -u "src/thermollm/$file.py"
+done
+```
+
+Dry runs use the Arizona step-40 example, with numeric PMV taken directly from the fixture. They make no network calls and start with empty operational history and registry. Use a recorded trace to inspect history. Dry runs omit auxiliary generation and diagnosis, so do not expect populated E5 insights on a fresh run. The schema appears inside the printed request.
+
+## Live simulation
+
+Install the customized Sinergym environment and EnergyPlus 25.1.0 as described in README. Check the five occupancy schedule paths, selected weather file and Eplus-5zone-zonal registration on the server. Supply OPENAI_API_KEY securely in the shell. Use persistent storage for logs. Live modes use the OpenAI SDK model lookup before starting. This checks model access only. Confirm parameter and schema compatibility with a short run before launching a batch. Model lookup and configuration errors can stop the run.
+
+```bash
+export THERMOLLM_EXECUTION_MODE=simulation
+export THERMOLLM_OUTPUT="$HOME/thermollm-runs"
+export THERMOLLM_START=1991-06-01 THERMOLLM_END=1991-06-01
+export THERMOLLM_PLAN_HORIZON=1 THERMOLLM_HISTORY_STEPS=10
+export THERMOLLM_ACTION_IMPACT=0 THERMOLLM_LLM_FEEDBACK=0 THERMOLLM_FALLBACK_FEEDBACK=0
+python -u src/thermollm/controller_revised_kg_history.py > e4.log 2>&1
+```
+
+The command incurs API charges. Follow scheduler rules for compute jobs. Check the first prompts, timestamps, actual EPW, thermostat readback, fallback reasons and energy before full evaluation. Do not mix dry-run, replay and simulation results.
+
+### Configuration
+
+Edit defaults in `experiment_config.py` or override them in the shell. Use 0/1 for switches.
+
+| Environment variable | Default and purpose |
+|---|---|
+| THERMOLLM_EXECUTION_MODE | simulation, dry_run or replay |
+| THERMOLLM_ENV, THERMOLLM_WEATHER | Five-zone Arizona environment and USA_AZ_Davis-Monthan.AFB.722745_TMY3.epw. Explicit EPW filename overrides the environment weather. KG arms check the active site. |
+| THERMOLLM_START, THERMOLLM_END, THERMOLLM_SEED | Inclusive 1991-06-01 through 1991-06-07, seed 0 |
+| AGENT_OPENAI_MODEL, AGENT_REASONING_EFFORT, AGENT_TEMPERATURE | gpt-6-luna, none, 0. Empty effort or temperature omits that parameter. |
+| AGENT_MAX_TOKENS, THERMOLLM_CONTROL_CONTEXT_BYTES | 9000 completion tokens per request and 240000 serialized input bytes including schema. The byte ceiling is distinct from a token count. Oversize input is rejected without silent truncation. |
+| THERMOLLM_TIMEOUT | SDK timeout in seconds, default 120 per call, retries disabled |
+| THERMOLLM_PLAN_HORIZON | Positive integer including the current step, default 1. Overrides legacy THERMOLLM_FIVE_STEP_PLAN. Large horizons may exhaust the completion budget. |
+| THERMOLLM_HISTORY_STEPS | Positive integer, default 10, for the shared final control history only. E5 maintains a separate verifier buffer and episode registry. |
+| THERMOLLM_ACTION_IMPACT | 0. Enable to compare three state-specific alternatives per zone in the same call. These are qualitative judgments. |
+| THERMOLLM_LLM_FEEDBACK, THERMOLLM_FALLBACK_FEEDBACK | Both 0. Independently include the previous completed interval's LLM or fallback record. Enable only in labelled feedback experiments since this adds memory to E1/E2. |
+| THERMOLLM_PHYSICS_KG | Path to 5ZoneAutoDXVAVnw_physics.ttl |
+| PMV_SOURCE | custom or energyplus. Custom assumes radiant temperature equals air temperature, 40% RH, 0.15 m/s, 1.1 met and 0.5 clo June–September, otherwise 1.0 clo. |
+| THERMOLLM_OUTPUT, THERMOLLM_VERBOSE | runs, 1. Set verbose to 0 to suppress full prompt and response printing. |
+| OPENAI_INPUT_PRICE_PER_1M, OPENAI_OUTPUT_PRICE_PER_1M | Standard USD estimates 0.10 and 0.50 for gpt-6-luna. Set both for other models. Check current rates. Estimates use flat rates without cache, tier or negotiated adjustments. |
+| MLFLOW_ENABLED, MLFLOW_EXPERIMENT_NAME, MLFLOW_TRACKING_URI | Opt-in (0), ThermoLLM, MLflow's configured store. When enabled, the entire run directory including telemetry and prompts is uploaded at close. Use an approved private store. |
+
+## Code flow and validity
+
+1. The launcher chooses an arm. `experiment.py` reads settings, creates a journal, constructs only required context providers and runs the selected mode. Simulator setup validates variable names, actuator order, time and weather. Each step checks the simulator clock and time index. If reset already consumed 15 minutes, the first decision occurs at 00:15 and the reported expected number of controlled transitions decreases by one. Compare identical observation windows. A truncated or unconfirmed step cannot count as completed.
+2. `experiment_control.py` maps current measurements to ordered columns shared by all arms. Outdoor temperature, RH, direct radiation, wind and preceding system electricity are distinct from each zone's current air temperature, RH, people, occupied PMV, damper and active setpoints. Missing readings stay null. The history table joins each earlier pre-action row to the reported command for the following interval. No forecast, future row or tentative plan is fed back.
+3. E2/E4/E5 load the enriched RDF graph once. `kg_retriever.py` uses current observations, site and timestamp to select physical pathways. The control prompt receives the selected graph and signals in neutral order. Selection scores remain in the audit file. E5 uses `RevisedRuntime.update_evidence` to run the prospective verifier and conditionally call the hypothesis generator and diagnostician. Only E5 adds the evidence bundle. Archived similar transitions are excluded from the final prompt to preserve the common raw history window.
+4. `experiment_prompt.md` defines the shared objective. The message builder adds instructions for available inputs and switches. E5 reads the evidence glossary in `control_prompt.md`. The strict control schema requires exact zone keys, actions, short justifications and coordination. Impact mode adds candidates and selected IDs, multi-step mode adds a plan starting with the chosen action. Python validates all pairs, bounds, deadband, plan consistency and selections. Auxiliary calls use their separate JSON contracts and validators. A short justification is a model-reported explanation. Direction checks cover explicit raise/lower/hold claims only and never trigger fallback.
+5. On invalid control output or transient request failure, the shared rule-based controller relaxes unoccupied zones and uses seasonal comfort bounds and PMV correction elsewhere. Unknown occupancy uses the conservative seasonal bounds. The next feedback record can include a recoverable proposal and explanation, submitted command, reported command, flags and brief failure reason. An absent proposal remains unknown.
+6. Only the first action goes to Sinergym in alternating HSP/CSP order. The vendored environment echoes the command in info["action"]. A confirmed transition and 1e-5 °C tolerance are required to count a matching command. Compare subsequent thermostat observations separately. Neither field measures delivered heat. Power in W times 0.25 h divided by 1000 estimates system kWh assuming interval-average demand. Check against an interval meter before making billing claims.
+
+## Replay and comparison
+
+```bash
+THERMOLLM_EXECUTION_MODE=replay THERMOLLM_TRACE=/path/to/run/transitions.jsonl python -u src/thermollm/controller_revised_history_only.py
+python src/thermollm/compare_experiments.py "$THERMOLLM_OUTPUT"
+```
+
+Replay calls the live model for each recorded state in chronological order, without EnergyPlus. Use the same PMV source and EPW. Use a contiguous prefix for a short trial. Historical actions and optional feedback come from the source trajectory. Replayed proposals cannot change recorded outcomes. E5 rebuilds evidence from the trace. Replay produces no simulated energy or comfort claim. Repeated replay of identical prompts can assess action variability.
+
+The comparison CSV includes only completed simulations with the expected number of steps. Match run settings and inspect missing data before comparing rows. E2 vs E1 and E4 vs E3 assess added spatial information. E3 vs E1 and E4 vs E2 assess history. E5 vs E4 assesses the whole evidence pipeline, including its additional computation. These comparisons alone cannot isolate RDF encoding from extra physical metadata.
+
+## Audit and recovery
+
+`experiment_log.py` creates a timestamped directory per run under the arm. Config includes source hashes, settings and Git HEAD when available. Request and reply events in llm_prompt_io.jsonl and auxiliary_llm_io.jsonl are flushed separately. decisions.jsonl records the decision before stepping. transitions.jsonl records confirmed simulation transitions. observations.csv saves the initial and subsequent states. step_log.csv records decisions and confirmations. KG arms add retrieval.jsonl and E5 persists hypothesis_registry.json. No API keys belong in logs.
+
+performance_metrics.json is atomically replaced after each completed step. Control, hypothesis, diagnosis and aggregate call statistics separate known usage from missing usage. Decision latency covers context preparation through validated selection or fallback, excluding env.step. Call latency measures SDK wall time. P95 uses linear interpolation. Deadline misses exceed 900 seconds. API failure divides failed requests by attempts, invalid output divides invalid replies by successful control calls, and fallback and matching LLM command rates divide by completed transitions. PMV violation divides occupied samples outside ±0.5 by valid occupied zone samples. Excess PMV-hours sum the excess magnitude times 0.25 h. Peak is sampled demand. Setpoint variation averages absolute differences between adjacent reported commands.
+
+Interrupted runs remain incomplete or running. Inspect the last complete JSONL records if a hard kill interrupts CSV or summary updates. Local persistence cannot protect against filesystem loss or restore EnergyPlus internal state. Restart closed-loop evaluation as a fresh episode. Replay is for inspection only.
+
+## Design references
+
+- [Office-in-the-Loop, section 4.1](https://doi.org/10.1017/dce.2025.10010) informed the separation of observations, spatial context and concise decision explanations.
+- [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) informed schema constraints and model settings.
+- [BOPTEST KPI definitions](https://ibpsa.github.io/project1-boptest/docs-userguide/api.html) informed the separation of comfort severity, energy, peak demand and computation. The PMV measures here use the project's definitions.

@@ -84,7 +84,7 @@ class RevisedRuntime:
         self.last_payload=None; self.last_stage=None
         self.last_step=None
 
-    def prepare(self,step,values,timestamp):
+    def update_evidence(self,step,values,timestamp):
         self.last_payload=None; self.last_step=step
         self.last_stage={"step":step,"verification":None,"generation":None,"diagnosis":None}
         r=self.retriever.retrieve(values,self.weather,timestamp)
@@ -94,6 +94,10 @@ class RevisedRuntime:
             self.auxiliary.step=step
             self.last_stage["generation"]=self.generator.run(r,step)
             self.last_stage["diagnosis"]=self.diagnostician.run(r,self.history,step)
+        return r
+
+    def prepare(self,step,values,timestamp):
+        r=self.update_evidence(step,values,timestamp)
         messages,payload=self.control.messages(r,self.history,self.registry,step)
         self.last_payload=payload
         return messages,payload

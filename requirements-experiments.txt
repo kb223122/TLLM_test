@@ -1,0 +1,6 @@
+-r requirements-kg.txt
+jsonschema>=4.18,<5
+numpy>=1.24
+openai>=1.60
+# Live simulation additionally requires the project's customized Sinergym + EnergyPlus.
+# Optional: mlflow

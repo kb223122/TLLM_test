@@ -1,5 +1,9 @@
 # ThermoLLM methodology and implementation record
 
+## Matched E1–E5 experiments
+
+See [EXPERIMENTS.md](EXPERIMENTS.md) for current launchers, configuration, prompt contracts, metrics and recovery. The E5 launcher now uses the matched experiment runner. Older sections describe the original pipeline and legacy launch settings. Start offline with `THERMOLLM_EXECUTION_MODE=dry_run python src/thermollm/controller_revised.py`.
+
 This is the living design and implementation record for the revised ThermoLLM research framework. Update it whenever a component is implemented or changed. The existing controller remains available for comparison with the revised framework.
 
 ## Research objective and roadmap
