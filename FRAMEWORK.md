@@ -297,6 +297,9 @@ A later experiment should compare history only, history plus equivalent flat sta
 
 ## Component 2.1. KG-grounded hypothesis generation and initial registry
 
+The hypothesis generator projects the ranked retrieval context into a separate copy for its own LLM call. Selected pathways retain their facts, observations, physical signals and selection reasons; only the numerical `priority` field is removed from each selected path. The list is sorted lexicographically by stable zone ID, family and anchor ID. The system prompt instructs the LLM to independently evaluate competing mechanisms and avoid using selection or order as evidence of causal importance. Selection itself is unchanged, so the model still reasons over the retrieved subset. The full ranked context, score-based selection rules, byte and packet limits, audit logs, diagnosis and final control inputs remain unchanged. This applies to every revised controller because they share the hypothesis generator.
+
+
 ### Research rationale and scope
 
 The frozen LLM converts retrieved physical relationships into compact, prospective, falsifiable hypotheses rather than treating the static graph as direct evidence of thermal behavior. The hypothesis generator is distinct from the later evidence verifier and control LLM. It receives **only** the current observation, active site/date/time, retrieved RDF facts/links, selected pathway signals, generation budget and previously registered test definitions for deduplication. It receives neither rolling history, future weather/occupancy, past verification outcomes, fitted coefficients, nor hidden simulator variables. A current hot zone can motivate a hypothesis but cannot validate it. Later components must evaluate independent observed transitions. No setpoints are chosen by this stage.
@@ -698,3 +701,6 @@ Run `python -m unittest discover -s tests -v` for regression tests. The context 
 - `hypothesis_prompt.md` specifies generation instructions. `diagnosis_prompt.md` retains required evidence IDs. The new `hypothesis_contract.md` defines the shared fields for new tests and optional refinements. Both Python builders use `hypothesis_contract()` in `hypothesis_generator.py`, which adds the predicate lists from `hypothesis_schema.py`. Keep the contract file alongside the prompts when deploying. Diagnosis no longer depends on a specific phrase in the generation prompt.
 - All three control prompts prioritize current measurements when insights conflict. In explicit impact mode `control_decision.py` asks for insufficient evidence when cross-zone interactions lack support. This is a prompt instruction, not an additional validation rule.
 - Before comparing runs, inspect occupancy counts, accepted hypotheses, diagnostic citations and fallback rates on Katana. Earlier test results predate these edits.
+
+### Hypothesis prompt ranking presentation
+- Removed numerical retrieval priorities only from the hypothesis LLM projection and ordered pathways by zone, family and anchor. Retained the original retrieval results and audit. Updated the hypothesis prompt and regression tests; corrected the escaped quotation in the action-impact prompt without changing its intended text.

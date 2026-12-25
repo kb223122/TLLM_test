@@ -74,7 +74,16 @@ class HypothesisTests(unittest.TestCase):
         messages=self.generator.build_messages(self.result,self.generator.plan(self.result,40))
         self.assertIn("weather_location",messages[0]["content"])
         user=json.loads(messages[1]["content"])
-        self.assertEqual(user["retrieved_context"],self.result.context)
+        context=copy.deepcopy(self.result.context)
+        expected=copy.deepcopy(context)
+        expected["selected_paths"]=[
+            {k:v for k,v in path.items() if k!="priority"}
+            for path in sorted(context["selected_paths"],key=lambda p:(p["zone"],p["family"],p["anchor"]))
+        ]
+        expected["interpretation"]=expected["interpretation"].replace(
+            "Scores are retrieval priorities, not causal estimates or predictions.",
+            "Selected pathways are presented in neutral identifier order. Selection and order do not establish causal importance.")
+        self.assertEqual(user["retrieved_context"],expected)
         self.assertEqual(len(user["requested_zones"]),5)
         self.assertEqual(user["existing_tests"],[])
         self.assertNotIn("history",user)
@@ -82,6 +91,24 @@ class HypothesisTests(unittest.TestCase):
         user=json.loads(self.generator.build_messages(self.result,{self.z:{}})[1]["content"])
         self.assertNotIn("support_count",user["existing_tests"][0])
         self.assertNotIn("status",user["existing_tests"][0])
+
+    def test_hypothesis_projection_preserves_audit_and_ignores_rank(self):
+        original_context=copy.deepcopy(self.result.context)
+        original_audit=copy.deepcopy(self.result.audit)
+        self.assertTrue(original_context["selected_paths"])
+        self.assertTrue(all("priority" in p for p in original_context["selected_paths"]))
+        requested=self.generator.plan(self.result,40)
+        messages=self.generator.build_messages(self.result,requested)
+        altered=copy.deepcopy(original_context)
+        altered["selected_paths"].reverse()
+        for i,path in enumerate(altered["selected_paths"]):
+            path["priority"]=1000+i
+        variant=SimpleNamespace(context=altered)
+        self.assertEqual(messages,self.generator.build_messages(variant,requested))
+        self.assertEqual(self.result.context,original_context)
+        self.assertEqual(self.result.audit,original_audit)
+        self.assertTrue(all("priority" in p for p in self.result.audit["candidate_decisions"]))
+        self.assertIn("Independently evaluate competing physical mechanisms",messages[0]["content"])
 
     def test_invalid_grounding_rejected(self):
         for change in ("fake_fact","irrelevant_anchor","weather_not_grounded","unknown_category","invented_sensor","outcome_leak","future_action_at_start","invalid_horizon","invalid_shape","wrong_target"):

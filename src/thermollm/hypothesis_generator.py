@@ -1,6 +1,7 @@
 """Frozen-LLM hypothesis generation, independent of control and history verification."""
 from __future__ import annotations
 from dataclasses import dataclass
+from copy import deepcopy
 from pathlib import Path
 import json
 from time import perf_counter
@@ -105,12 +106,21 @@ class HypothesisGenerator:
         return {z:selected[z] for z in ordered[:self.cfg.max_new_per_call]}
 
     def build_messages(self,result,requested):
+        # Only the hypothesis model sees this projection. Keep the original
+        # ranked context available to validation, diagnosis, control and audit.
+        context=deepcopy(result.context)
+        for path in context["selected_paths"]:
+            path.pop("priority",None)
+        context["selected_paths"].sort(key=lambda p:(p["zone"],p["family"],p["anchor"]))
+        context["interpretation"]=context["interpretation"].replace(
+            "Scores are retrieval priorities, not causal estimates or predictions.",
+            "Selected pathways are presented in neutral identifier order. Selection and order do not establish causal importance.")
         user={"task":"Generate new conditional tests, not control actions.",
               "requested_zones":list(requested),"max_per_zone":self.cfg.max_new_per_zone,
               "max_total":self.cfg.max_new_per_call,
               "remaining_capacity":{z:self.cfg.max_registry_per_zone-len(self.registry.records(z)) for z in requested},
               "existing_tests":self.registry.existing_tests(requested),
-              "retrieved_context":result.context}
+              "retrieved_context":context}
         return [{"role":"system","content":self.system},{"role":"user","content":canonical(user)}]
 
     def run(self,result,step):
