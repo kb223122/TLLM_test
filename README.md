@@ -4,6 +4,8 @@
 
 See [EXPERIMENTS.md](EXPERIMENTS.md) for current launchers, configuration, prompt contracts, metrics and recovery. The E5 launcher now uses the matched experiment runner. Older sections describe the original pipeline and legacy launch settings. Start offline with `THERMOLLM_EXECUTION_MODE=dry_run python src/thermollm/controller_revised.py`.
 
+The matched E1–E5 controller uses strict named heating/cooling outputs and a zone-level fallback policy. Valid zones keep their LLM actions when another zone fails validation. The runner checks the assembled command's bounds and 0.25°C deadband, records per-zone proposals and simulator-reported actions, and distinguishes mixed, all-fallback and zone fallback rates. See [EXPERIMENTS.md](EXPERIMENTS.md) for contracts and metric definitions.
+
 ThermoLLM is an LLM-based controller for five-zone HVAC control. This repository contains the controller, baseline implementations, shared evaluation utilities, and the custom Sinergym source and environment files used in the paper.
 
 <img width="50%" alt="image" src="https://github.com/user-attachments/assets/014fc5bc-f7da-4a32-9e71-6117484a00c2" />

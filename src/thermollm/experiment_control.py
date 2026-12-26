@@ -84,7 +84,11 @@ def schema(c):
         return obj(**{z: item for z in ZONES})
 
     string = {"type": "string"}
-    pair = array(dict(type="number", minimum=12, maximum=30), 2)
+    pair = obj(
+        heating=dict(type="number", minimum=12, maximum=23.25),
+        cooling=dict(type="number", minimum=23.25, maximum=30),
+    )
+    pair["description"] = "Setpoints in degrees Celsius. cooling minus heating must be at least 0.25 Celsius."
     fields = {}
     if c.impact:
         choice = dict(type="string", enum=["A", "B", "C"])
@@ -110,35 +114,105 @@ def schema(c):
 
 
 def parse(raw, c):
-    from jsonschema import validate
+    """Decode once, then validate each zone independently against its schema.
+
+    An unreadable/non-object response raises. A readable object may contain
+    incomplete zone records; preserve valid zones and return explicit errors.
+    """
+    from jsonschema import Draft202012Validator
 
     def unique(items):
         require(len(dict(items)) == len(items), "duplicate JSON key")
         return dict(items)
 
-    d = json.loads(raw, object_pairs_hook=unique)
-    validate(d, schema(c))
+    def reject_constant(value):
+        raise ValueError(f"non-JSON number: {value}")
+
+    def safe_float(value):
+        number = float(value)
+        # An overflowing number invalidates its zone instead of breaking logging.
+        return number if math.isfinite(number) else None
+
+    d = json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant,
+                   parse_float=safe_float)
+    require(isinstance(d, dict), "reply must be a JSON object")
+    contract = schema(c)["properties"]
+    fields = [key for key in contract if key != "coordination"]
+    result = dict(actions={}, justification={}, proposal={}, errors={}, reply_errors=[])
+    if c.horizon > 1:
+        result["plan"] = {}
+    if c.impact:
+        result["candidates"] = {}
+        result["selected"] = {}
+    coordination = d.get("coordination")
+    if not isinstance(coordination, str) or not coordination.strip():
+        result["reply_errors"].append("missing or invalid coordination")
+    else:
+        result["coordination"] = coordination
+    if set(d) - set(contract):
+        result["reply_errors"].append("unexpected top-level fields")
+    for key in fields:
+        if isinstance(d.get(key), dict) and set(d[key]) - set(ZONES):
+            result["reply_errors"].append(f"unexpected zone keys in {key}")
+
+    def get(key, zone):
+        value = d.get(key)
+        return value.get(zone) if isinstance(value, dict) else None
+
     cfg = ControlConfig()
+
+    def named_pair(value):
+        return validate_pair([value["heating"], value["cooling"]], cfg)
+
     for z in ZONES:
-        pair = validate_pair(d["actions"][z], cfg)
-        require(
-            bool(d["justification"][z].strip() and d["coordination"].strip()),
-            "empty justification",
+        proposed = get("actions", z)
+        # Keep recoverable proposals even when the bounds/deadband are invalid.
+        result["proposal"][z] = (
+            [proposed.get("heating"), proposed.get("cooling")]
+            if isinstance(proposed, dict) else proposed
         )
-        if c.horizon > 1:
-            for item in d["plan"][z]:
-                validate_pair(item, cfg)
-            require(pair == d["plan"][z][0], "plan must begin with selected action")
-        if c.impact:
-            options = {
-                a["id"]: validate_pair(a["action"], cfg) for a in d["candidates"][z]
-            }
-            require(
-                len(set(map(tuple, options.values()))) == 3
-                and options.get(d["selected"][z]) == pair,
-                "invalid alternatives or selection",
-            )
-    return d
+        justification = get("justification", z)
+        result["justification"][z] = justification if isinstance(justification, str) else None
+        try:
+            for key in fields:
+                validator = Draft202012Validator(contract[key]["properties"][z])
+                error = next(validator.iter_errors(get(key, z)), None)
+                if error:
+                    # Do not embed arbitrarily long model output in a failure reason.
+                    loc = ".".join(str(i) for i in error.absolute_path)
+                    raise ValueError(f"{key}{'.' + loc if loc else ''}: {error.validator} validation failed")
+            pair = named_pair(proposed)
+            require(bool(justification.strip()), "empty justification")
+            if c.horizon > 1:
+                plan = [named_pair(item) for item in get("plan", z)]
+                require(pair == plan[0], "plan must begin with selected action")
+            if c.impact:
+                options = {
+                    a["id"]: named_pair(a["action"]) for a in get("candidates", z)
+                }
+                require(
+                    len(options) == 3
+                    and len(set(map(tuple, options.values()))) == 3
+                    and options.get(get("selected", z)) == pair,
+                    "invalid alternatives or selection",
+                )
+            result["actions"][z] = pair
+            if c.horizon > 1:
+                result["plan"][z] = plan
+            if c.impact:
+                result["candidates"][z] = [
+                    dict(a, action=options[a["id"]]) for a in get("candidates", z)
+                ]
+                result["selected"][z] = get("selected", z)
+        except ValueError as exc:
+            result["errors"][z] = str(exc)
+    return result
+
+
+def validate_command(command):
+    """Final safety check on the assembled internal zone map."""
+    require(set(command) == set(ZONES), "combined command missing or adding zones")
+    return {z: validate_pair(command[z], ControlConfig()) for z in ZONES}
 
 
 def messages(c, step, stamp, obs, past, feedback, kg=None, insights=None):
@@ -203,11 +277,11 @@ def messages(c, step, stamp, obs, past, feedback, kg=None, insights=None):
         data["previous_feedback"] = feedback
     if c.impact:
         rules.append(
-            "Compare three distinct feasible pairs A/B/C per zone tailored to present conditions. Assess qualitative effects, including uncertain interactions. Select one unchanged pair per zone jointly. No simulated alternatives."
+            "Compare three distinct feasible named setpoint objects A/B/C per zone tailored to present conditions. Assess qualitative effects, including uncertain interactions. Select one unchanged pair per zone jointly. No simulated alternatives."
         )
     if c.horizon > 1:
         rules.append(
-            f"Plan exactly {c.horizon} pairs per zone including current action first. Later pairs are provisional. Only index zero executes before reassessment."
+            f"Plan exactly {c.horizon} named setpoint objects per zone including current action first. Later setpoints are provisional. Only index zero executes before reassessment."
         )
     else:
         rules.append(

@@ -6,6 +6,13 @@ See [EXPERIMENTS.md](EXPERIMENTS.md) for current launchers, configuration, promp
 
 This is the living design and implementation record for the revised ThermoLLM research framework. Update it whenever a component is implemented or changed. The existing controller remains available for comparison with the revised framework.
 
+### Matched controller reliability update (2026-12-27)
+
+- All matched E1–E5 entry points share `experiment_control.py`, `experiment.py`, `experiment_prompt.md` and `experiment_log.py`. The strict response contract now uses `{"heating":12,"cooling":26}` for selected setpoints, candidate actions and all horizon steps. The field-specific bounds and schema description guide the model; Python checks the actual minimum 0.25°C gap and converts accepted values to the simulator's ordered pair.
+- The shared parser validates each zone separately. On a local error, only that zone uses the same deterministic fallback; a whole unreadable reply, incomplete completion or transient call failure falls back for every zone. Shared coordination or unexpected-field issues are logged while salvageable actions remain eligible. Existing fatal API configuration errors still stop the experiment.
+- The combined command is validated before the simulator step. Per-zone source, reason, proposal, justification, submitted and simulator-reported pair are stored alongside step-wide status. Feedback is independently filtered per zone by the two existing switches. Metrics distinguish any affected step, mixed steps, all-fallback steps, all zone decisions and counts per zone. Individual LLM acceptance is measured separately from whole-command matching. Historical legacy trace rows remain readable.
+- `tests/test_experiments.py` exercises strict schema validation, valid replies, isolated failures (including candidate and plan errors), unreadable replies/timeouts, mixed simulator commands, feedback and metric denominators. These tests use mock completions and simulator reports; a live replay and closed-loop performance evaluation remain necessary. The older standalone controllers and auxiliary hypotheses/diagnosis contracts are unchanged.
+
 ## Research objective and roadmap
 
 ThermoLLM is a supervisory multi-zone HVAC controller that uses a frozen LLM and building-specific knowledge to balance occupied-zone thermal comfort (PMV) and energy consumption. The revised research question is whether explicitly connecting building physics to recent operational evidence improves thermal reasoning and control, and whether the same mechanism transfers across buildings.

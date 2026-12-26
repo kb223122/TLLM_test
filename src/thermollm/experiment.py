@@ -18,6 +18,7 @@ from .experiment_control import (
     contradictions,
     fallback,
     schema,
+    validate_command,
     POWER,
 )
 from .experiment_log import Journal
@@ -149,9 +150,6 @@ class Experiment:
         d = None
         raw = None
         reason = None
-        flags = {}
-        proposal = None
-        why = None
         success = False
         fmt = dict(
             type="json_schema",
@@ -168,8 +166,6 @@ class Experiment:
             success = True
             require(finish == "stop", "incomplete response")
             d = parse(raw, c)
-            proposal = d["actions"]
-            why = d["justification"]
         except Exception as e:
             if (
                 c.mode == "dry_run"
@@ -190,30 +186,43 @@ class Experiment:
             reason = ("invalid_output" if success else phase) + ": " + type(e).__name__
             if isinstance(e, ValueError) or type(e).__name__ == "ValidationError":
                 reason += " " + str(e).splitlines()[0][:100]
-            if raw:
-                try:
-                    obj = json.loads(raw)
-                    if isinstance(obj, dict):
-                        proposal = obj.get("actions")
-                        why = obj.get("justification")
-                        json.dumps([proposal, why], allow_nan=False)
-                except (ValueError, TypeError):
-                    proposal = why = None
-        if d:
-            flags = contradictions(d, obs)
-        submit = d["actions"] if d else fallback(obs, stamp)
+        # A rejected whole reply has no usable zone actions. A readable reply
+        # retains every independently validated zone, even if its peers failed.
+        valid = d["actions"] if d is not None else {}
+        proposals = d["proposal"] if d is not None else {z: None for z in ZONES}
+        why = d["justification"] if d is not None else {z: None for z in ZONES}
+        errors = d["errors"] if d is not None else {z: reason for z in ZONES}
+        reply_errors = d["reply_errors"] if d is not None else [reason]
+        flags = contradictions(dict(actions=valid, justification=why), obs)
+        backup = fallback(obs, stamp) if len(valid) < len(ZONES) else {}
+        submit = validate_command({z: valid[z] if z in valid else backup[z] for z in ZONES})
+        zone_decisions = {
+            z: dict(
+                source="llm" if z in valid else "fallback",
+                reason=errors.get(z),
+                proposal=proposals[z],
+                justification=why[z],
+                submitted=submit[z],
+                accepted=None,
+                flag=flags.get(z),
+            )
+            for z in ZONES
+        }
+        source = "llm" if len(valid) == len(ZONES) else "mixed" if valid else "fallback"
         row = dict(
             step=t,
             time=stamp,
             current=obs,
-            proposal=proposal,
+            proposal=proposals,
             justification=why,
             submitted=submit,
-            source="llm" if d else "fallback",
-            reason=reason,
+            source=source,
+            reason=reason or ("; ".join(reply_errors) if reply_errors else None),
+            reply_errors=reply_errors,
+            zone_decisions=zone_decisions,
             flags=flags,
             api_success=success,
-            invalid=success and not d,
+            invalid=success and bool(errors or reply_errors),
             decision_s=time.perf_counter() - start,
         )
         self.log.append(
@@ -226,7 +235,12 @@ class Experiment:
             ),
         )
         if c.verbose:
-            print("Decision", t, submit, reason, flags, flush=True)
+            print("Decision", t, source, flush=True)
+            for z, decision in zone_decisions.items():
+                print(z, decision["source"].upper(), decision["submitted"],
+                      "reason:", decision["reason"], "proposal:", decision["proposal"], flush=True)
+            if row["reason"]:
+                print("Reply issue:", row["reason"], flush=True)
         return row
 
     def remember(self, row):
@@ -245,23 +259,24 @@ class Experiment:
             self.runtime.record_transition(
                 row["step"], [x for z in ZONES for x in accepted[z]], True
             )
-        enabled = c.llm_feedback if row["source"] == "llm" else c.fallback_feedback
-        self.previous = (
-            {
-                k: row.get(k)
-                for k in (
-                    "source",
-                    "proposal",
-                    "justification",
-                    "submitted",
-                    "accepted",
-                    "reason",
-                    "flags",
-                )
-            }
-            if enabled
-            else None
-        )
+        # Older recorded trajectories have only a step-wide source.
+        decisions = row.get("zone_decisions") or {
+            z: dict(
+                source=row["source"],
+                reason=row.get("reason"),
+                proposal=(row.get("proposal") or {}).get(z) if isinstance(row.get("proposal"), dict) else None,
+                justification=(row.get("justification") or {}).get(z) if isinstance(row.get("justification"), dict) else None,
+                submitted=(row.get("submitted") or {}).get(z),
+                flag=(row.get("flags") or {}).get(z),
+            )
+            for z in ZONES
+        }
+        feedback = {}
+        for z, decision in decisions.items():
+            enabled = (c.llm_feedback if decision["source"] == "llm" else c.fallback_feedback)
+            if enabled:
+                feedback[z] = dict(decision, accepted=accepted.get(z) if accepted else None)
+        self.previous = {"zones": feedback} if feedback else None
 
 
 def offline(exp):
@@ -380,6 +395,7 @@ def simulate(exp):
             )
             stamp = moment.isoformat()
             row = exp.decide(t, stamp, obs)
+            validate_command(row["submitted"])
             command = np.array(
                 [x for z in ZONES for x in row["submitted"][z]], dtype=np.float32
             )
@@ -395,6 +411,8 @@ def simulate(exp):
             )
             accepted = pairs(info.get("action"))
             obs = read(vec)
+            for z, decision in row["zone_decisions"].items():
+                decision["accepted"] = accepted.get(z) if accepted else None
             row.update(
                 accepted=accepted,
                 exact=(
@@ -411,7 +429,9 @@ def simulate(exp):
             )
             exp.log.commit(row)
             if c.verbose:
-                print("Simulator reported", accepted, flush=True)
+                for z, decision in row["zone_decisions"].items():
+                    print(z, decision["source"].upper(), "submitted:", decision["submitted"],
+                          "simulator reported:", decision["accepted"], flush=True)
             exp.remember(row)
             if done:
                 require(t + 1 == intervals, "early termination")

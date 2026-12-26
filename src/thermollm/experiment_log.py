@@ -58,17 +58,37 @@ def usage(rows, c):
 def metrics(rows, c, calls):
     n = len(rows)
     avg, p95 = latency([r["decision_s"] for r in rows])
+    # Each completed row represents one step and five zone decisions.
+    counts = {z: sum(r["zone_decisions"][z]["source"] == "fallback" for r in rows) for z in ZONES}
+    fallback_zones = sum(counts.values())
+    affected = sum(r["source"] != "llm" for r in rows)
+    mixed = sum(r["source"] == "mixed" for r in rows)
+    full = sum(r["source"] == "fallback" for r in rows)
     result = dict(
         steps=n,
         decision_mean_s=avg,
         decision_p95_s=p95,
         deadline_miss_pct=pct(sum(r["decision_s"] > 900 for r in rows), n),
-        fallback_pct=pct(sum(r["source"] == "fallback" for r in rows), n),
+        fallback_pct=pct(affected, n),
+        fallback_steps=affected,
+        fallback_step_pct=pct(affected, n),
+        mixed_steps=mixed,
+        mixed_step_pct=pct(mixed, n),
+        all_fallback_steps=full,
+        all_fallback_step_pct=pct(full, n),
+        zone_decisions=n * len(ZONES),
+        fallback_zone_count=fallback_zones,
+        fallback_zone_pct=pct(fallback_zones, n * len(ZONES)),
+        llm_zone_count=n * len(ZONES) - fallback_zones,
+        llm_zone_pct=pct(n * len(ZONES) - fallback_zones, n * len(ZONES)),
         invalid_output_pct=pct(
             sum(r["invalid"] for r in rows), sum(r["api_success"] for r in rows)
         ),
         flags=sum(len(r["flags"]) for r in rows),
     )
+    for z, count in counts.items():
+        result[z + "_fallback_count"] = count
+        result[z + "_fallback_pct"] = pct(count, n)
     for stage in ["control", "hypothesis_generation", "diagnosis", "all"]:
         selected = [r for r in calls if stage == "all" or r["stage"] == stage]
         if selected or stage == "all":
@@ -77,7 +97,16 @@ def metrics(rows, c, calls):
         return result
     energy = [r["after"]["system"][-1] for r in rows]
     ok = [r for r in rows if r["accepted"] is not None]
+    def matched(r, z):
+        accepted = r["accepted"]
+        return (r["zone_decisions"][z]["source"] == "llm" and accepted is not None
+                and all(abs(a-b) <= 1e-5 for a, b in zip(r["submitted"][z], accepted[z])))
+
+    matched_zones = sum(matched(r, z) for r in rows for z in ZONES)
     result.update(
+        llm_accepted_zone_count=matched_zones,
+        llm_accepted_zone_pct=pct(matched_zones, n * len(ZONES)),
+        llm_proposed_zone_match_pct=pct(matched_zones, result["llm_zone_count"]),
         llm_accepted_pct=pct(sum(r["exact"] is True for r in rows), n),
         unknown_action_steps=n - len(ok),
         readback_mismatches=sum(
@@ -209,6 +238,8 @@ class Journal:
                         pass
 
     def commit(self, row):
+        for z, decision in row["zone_decisions"].items():
+            decision["accepted"] = row["accepted"].get(z) if row["accepted"] else None
         if self.c.mode == "simulation":
             self.append("transitions.jsonl", row)
         self.rows.append(row)
