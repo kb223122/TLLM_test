@@ -90,7 +90,7 @@ def _sections(c):
     )
     pair["description"] = "Setpoints in degrees Celsius. cooling minus heating must be at least 0.25 Celsius."
     yield "zone_assessments", zones(string), (
-        "For each zone, briefly link the evidence to thermal demand, occupied comfort risk "
+        "For each zone, briefly link the context and evidence to thermal demand, occupied comfort risk "
         "and opportunities to save energy."
     )
     if c.impact:
@@ -110,7 +110,7 @@ def _sections(c):
             "relative energy and cross-zone effects qualitatively. State uncertainty."
         )
     yield "coordination", string, (
-        "Summarize how to balance all five zones' comfort and shared HVAC energy."
+        "Summarize how to balance all five zones' comfort and shared HVAC energy based on each zones' demand and control GOAL."
     )
     if c.impact:
         yield "selected", zones(choice), "Choose one current candidate ID per zone as a joint decision."
@@ -122,7 +122,7 @@ def _sections(c):
     elif c.horizon > 1:
         yield "plan", zones(array(pair, c.horizon)), (
             f"Give exactly {c.horizon} setpoint objects per zone starting now. "
-            "Only the first executes. Later steps are provisional."
+            "Only the first executes. Later steps are provisional to account for thermal delays and future impacts."
         )
     else:
         yield "actions", zones(pair), "Give the current heating and cooling setpoints for each zone."
