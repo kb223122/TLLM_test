@@ -215,28 +215,47 @@ def validate_command(command):
     return {z: validate_pair(command[z], ControlConfig()) for z in ZONES}
 
 
+def prompt_observations(system, zones):
+    system_fields = (
+        "outdoor_temperature_C",
+        "outdoor_relative_humidity_pct",
+        "direct_solar_W_m2",
+        "wind_speed_m_s",
+        "previous_HVAC_kWh",
+    )
+    zone_fields = (
+        "air_temperature_C",
+        "relative_humidity_pct",
+        "occupancy_people",
+        "pmv",
+        "damper_fraction",
+        "active_hsp_C",
+        "active_csp_C",
+    )
+    return {
+        "system": dict(zip(system_fields, system, strict=True)),
+        "zones": {
+            zone: dict(zip(zone_fields, readings, strict=True))
+            for zone, readings in zones.items()
+        },
+    }
+
+
+def prompt_setpoints(pair):
+    if pair is None:
+        return None
+    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+        return {"heating_C": pair[0], "cooling_C": pair[1]}
+    # A malformed model proposal can still be included as diagnostic feedback.
+    return {"unparsed_setpoints": pair}
+
+
 def messages(c, step, stamp, obs, past, feedback, kg=None, insights=None):
     rules = [PROMPT.read_text().strip()]
     data = dict(
         step=step,
         time=stamp,
-        current=obs,
-        system_columns=[
-            "outdoor_C",
-            "outdoor_RH_pct",
-            "direct_solar_W_m2",
-            "wind_m_s",
-            "previous_HVAC_kWh",
-        ],
-        zone_columns=[
-            "air_C",
-            "RH_pct",
-            "people",
-            "PMV",
-            "damper_fraction",
-            "active_HSP_C",
-            "active_CSP_C",
-        ],
+        current=prompt_observations(obs["system"], obs["zones"]),
         pmv_source=c.pmv,
     )
     if c.pmv == "custom":
@@ -249,12 +268,20 @@ def messages(c, step, stamp, obs, past, feedback, kg=None, insights=None):
             "The physical context contains baseline building facts and a subset of pathway details selected from the building knowledge graph using current observations. Use the supplied facts to assess plausible loads. A pathway’s inclusion does not establish causality, and its omission does not establish absence."
         )
     if c.arm in ("E3", "E4", "E5"):
-        data["history"] = dict(
-            columns=["time", "system", "zones", "accepted_pairs_to_next_step"],
-            rows=list(past),
-        )
+        data["history"] = [
+            {
+                "time": time,
+                **prompt_observations(system, zones),
+                "accepted_setpoints_to_next_step": (
+                    {zone: prompt_setpoints(pair) for zone, pair in accepted.items()}
+                    if accepted is not None
+                    else None
+                ),
+            }
+            for time, system, zones, accepted in past
+        ]
         rules.append(
-            "History uses the current column order, oldest first. Compare changes after accepted commands across zones and account for delays and simultaneous disturbances. Associations alone cannot identify causal effects."
+            "History is ordered oldest first. Each entry contains observations at its timestamp and accepted setpoints for the interval starting at that timestamp. The energy reading describes the preceding interval. Compare changes after accepted commands across zones and account for delays and simultaneous disturbances. Associations alone cannot identify causal effects."
         )
     if c.arm == "E5":
         data["zone_evidence"] = insights
@@ -274,7 +301,17 @@ def messages(c, step, stamp, obs, past, feedback, kg=None, insights=None):
             + "Assess measurements independently first. Use applicable hypotheses and diagnostic explanations only as optional aids. Prefer measurements when evidence conflicts. Mention an evidence ID in the justification only when used."
         )
     if feedback:
-        data["previous_feedback"] = feedback
+        data["previous_feedback"] = {
+            "zones": {
+                zone: {
+                    key: prompt_setpoints(value)
+                    if key in ("proposal", "submitted", "accepted")
+                    else value
+                    for key, value in decision.items()
+                }
+                for zone, decision in feedback["zones"].items()
+            }
+        }
     if c.impact:
         rules.append(
             "Compare three distinct feasible named setpoint objects A/B/C per zone tailored to present conditions. Assess qualitative effects, including uncertain interactions. Select one unchanged pair per zone jointly. No simulated alternatives."
