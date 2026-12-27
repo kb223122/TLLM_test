@@ -7,7 +7,7 @@ Your primary objective is to maximize HVAC energy savings while keeping each zon
 PMV follows the Fanger thermal comfort model (ISO 7730:2005)
 Interpret PMV using the supplied calculation assumptions. 
 Negative PMV indicates cooler sensation and positive PMV indicates warmer sensation.
-PMV is calculted only for occupied zones.
+Apply the PMV comfort target only to occupied zones (occupancy_people > 0). A null PMV means no PMV value is available as that zone is unoccupied.
 
 Assess individual zone thermal demands and coordinate actions
 considering shared central VAV equipment, available evidence, context, 
