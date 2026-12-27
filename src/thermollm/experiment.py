@@ -16,6 +16,7 @@ from .experiment_control import (
     keys,
     parse,
     contradictions,
+    setpoint_changes,
     fallback,
     schema,
     validate_command,
@@ -196,10 +197,10 @@ class Experiment:
         # retains every independently validated zone, even if its peers failed.
         valid = d["actions"] if d is not None else {}
         proposals = d["proposal"] if d is not None else {z: None for z in ZONES}
-        why = d["justification"] if d is not None else {z: None for z in ZONES}
+        why = d["zone_assessments"] if d is not None else {z: None for z in ZONES}
         errors = d["errors"] if d is not None else {z: reason for z in ZONES}
         reply_errors = d["reply_errors"] if d is not None else [reason]
-        flags = contradictions(dict(actions=valid, justification=why), obs)
+        flags = contradictions(d, obs) if d else {}
         backup = fallback(obs, stamp) if len(valid) < len(ZONES) else {}
         submit = validate_command({z: valid[z] if z in valid else backup[z] for z in ZONES})
         zone_decisions = {
@@ -209,6 +210,8 @@ class Experiment:
                 proposal=proposals[z],
                 justification=why[z],
                 submitted=submit[z],
+                submitted_changes=setpoint_changes(obs["zones"][z][-2:], submit[z]),
+                accepted_changes=None,
                 accepted=None,
                 flag=flags.get(z),
             )
@@ -220,7 +223,10 @@ class Experiment:
             time=stamp,
             current=obs,
             proposal=proposals,
-            justification=why,
+            justification=why,  # Legacy log column now holds the pre-decision assessments.
+            coordination=d.get("coordination") if d else None,
+            selected=d.get("selected") if d else None,
+            plan=d.get("plan") if d else None,
             submitted=submit,
             source=source,
             reason=reason or ("; ".join(reply_errors) if reply_errors else None),
@@ -244,7 +250,9 @@ class Experiment:
             print("Decision", t, source, flush=True)
             for z, decision in zone_decisions.items():
                 print(z, decision["source"].upper(), decision["submitted"],
-                      "reason:", decision["reason"], "proposal:", decision["proposal"], flush=True)
+                      "reason:", decision["reason"], "proposal:", decision["proposal"],
+                      "assessment:", decision["justification"], "changes:", decision["submitted_changes"],
+                      flush=True)
             if row["reason"]:
                 print("Reply issue:", row["reason"], flush=True)
         return row
@@ -281,7 +289,13 @@ class Experiment:
         for z, decision in decisions.items():
             enabled = (c.llm_feedback if decision["source"] == "llm" else c.fallback_feedback)
             if enabled:
-                feedback[z] = dict(decision, accepted=accepted.get(z) if accepted else None)
+                # Keep feedback small and compatible with old traces. Never feed a
+                # provisional plan or a hypothetical replay action into the next step.
+                feedback[z] = {
+                    key: decision.get(key) for key in ("source", "reason", "proposal", "submitted", "flag")
+                }
+                feedback[z]["assessment"] = decision.get("justification")
+                feedback[z]["accepted"] = accepted.get(z) if accepted else None
         self.previous = {"zones": feedback} if feedback else None
 
 

@@ -4,6 +4,8 @@
 
 See [EXPERIMENTS.md](EXPERIMENTS.md) for current launchers, configuration, prompt contracts, metrics and recovery. The E5 launcher now uses the matched experiment runner. Older sections describe the original pipeline and legacy launch settings. Start offline with `THERMOLLM_EXECUTION_MODE=dry_run python src/thermollm/controller_revised.py`.
 
+Each E1–E5 control request assesses all five zones together before selecting setpoints. `THERMOLLM_ACTION_IMPACT` toggles three current alternatives per zone. `THERMOLLM_PLAN_HORIZON` sets the number of intervals including the current one. Python resolves one command per zone and executes only the current interval. See the [four response layouts](EXPERIMENTS.md#assessment-first-control-responses).
+
 The matched E1–E5 controller uses strict named heating/cooling outputs and a zone-level fallback policy. Valid zones keep their LLM actions when another zone fails validation. The runner checks the assembled command's bounds and 0.25°C deadband, records per-zone proposals and simulator-reported actions, and distinguishes mixed, all-fallback and zone fallback rates. See [EXPERIMENTS.md](EXPERIMENTS.md) for contracts and metric definitions.
 
 E2, E4 and E5 share the same compact building baseline and condition-selected direct KG context. The baseline includes geometry, adjacency, upstream HVAC connections and available envelope properties, including nominal opaque resistance. Retrieval priorities and reasons are logged but omitted from the final control paths. See [EXPERIMENTS.md](EXPERIMENTS.md#common-direct-kg-baseline-e2-e4-e5) for the exact context and audit example.

@@ -6,6 +6,15 @@ See [EXPERIMENTS.md](EXPERIMENTS.md) for current launchers, configuration, promp
 
 This is the living design and implementation record for the revised ThermoLLM research framework. Update it whenever a component is implemented or changed. The existing controller remains available for comparison with the revised framework.
 
+### Assessment-first control update (2026-12-28)
+
+The [matched response contract](EXPERIMENTS.md#assessment-first-control-responses) supersedes the earlier action-first output for E1–E5. One control request covers all five zones. Experimental context selection and E5 evidence generation remain unchanged.
+
+- `experiment_prompt.md` states shared physical and comfort constraints. `experiment_control.py::_sections` generates the active instructions and strict schema together, in order. Each response starts with zone assessments. Optional current alternatives precede joint coordination and the decision.
+- `experiment_control.py::parse` resolves direct actions, the first step of an N-step plan, or a selected candidate ID. With impact on, N−1 provisional steps follow the selection when N exceeds one. Removing duplicate current fields eliminates a source of conflicting proposals. Python still validates every supplied pair and isolates zone errors.
+- `experiment.py` records the joint summary, selected IDs, normalized plans and submitted changes. `experiment_log.py` adds simulator-reported changes on confirmation. Earlier log readers can use `justification` for the assessment. Feedback sends this as `assessment` for enabled zones. Full candidate details remain in the raw response.
+- `tests/test_experiments.py` checks the ordered schema and prompt for all 20 arm/configuration combinations, extra horizons, ID-based resolution, isolated invalid fields, feedback and changes relative to the active setpoints. Tests use mock replies and simulator reports. Live control performance requires separate measurement.
+
 ### Matched controller reliability update (2026-12-27)
 
 - All matched E1–E5 entry points share `experiment_control.py`, `experiment.py`, `experiment_prompt.md` and `experiment_log.py`. The strict response contract now uses `{"heating":12,"cooling":26}` for selected setpoints, candidate actions and all horizon steps. The field-specific bounds and schema description guide the model; Python checks the actual minimum 0.25°C gap and converts accepted values to the simulator's ordered pair.

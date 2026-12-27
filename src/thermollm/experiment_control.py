@@ -71,46 +71,80 @@ def refs(obs):
     return {"sinergym:" + k: v for k, v in result.items()}
 
 
-def schema(c):
-    def obj(**p):
-        return dict(
-            type="object", properties=p, required=list(p), additionalProperties=False
-        )
+def _object(**fields):
+    return dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
+
+def _sections(c):
+    """One ordered source for both the strict schema and the active instructions."""
     def array(item, n):
         return dict(type="array", items=item, minItems=n, maxItems=n)
 
     def zones(item):
-        return obj(**{z: item for z in ZONES})
+        return _object(**{z: item for z in ZONES})
 
     string = {"type": "string"}
-    pair = obj(
+    pair = _object(
         heating=dict(type="number", minimum=12, maximum=23.25),
         cooling=dict(type="number", minimum=23.25, maximum=30),
     )
     pair["description"] = "Setpoints in degrees Celsius. cooling minus heating must be at least 0.25 Celsius."
-    fields = {}
+    yield "zone_assessments", zones(string), (
+        "For each zone, briefly link the evidence to thermal demand, occupied comfort risk "
+        "and opportunities to save energy."
+    )
     if c.impact:
         choice = dict(type="string", enum=["A", "B", "C"])
-        fields["candidates"] = zones(
-            array(
-                obj(
-                    id=choice,
-                    action=pair,
-                    thermal_response=string,
-                    comfort_risk=string,
-                    relative_energy=string,
-                    interaction=string,
-                    uncertainty=string,
-                ),
-                3,
-            )
+        candidate = _object(
+            id=choice,
+            action=pair,
+            thermal_response=string,
+            comfort_risk=string,
+            relative_energy=string,
+            interaction=string,
+            uncertainty=string,
         )
-        fields["selected"] = zones(choice)
-    fields["actions"] = zones(pair)
+        yield "candidates", zones(array(candidate, 3)), (
+            "Compare three distinct feasible current actions A, B and C per zone. "
+            "Tailor them to the evidence. Estimate delayed thermal response, comfort risk, "
+            "relative energy and cross-zone effects qualitatively. State uncertainty."
+        )
+    yield "coordination", string, (
+        "Summarize how to balance all five zones' comfort and shared HVAC energy."
+    )
+    if c.impact:
+        yield "selected", zones(choice), "Choose one current candidate ID per zone as a joint decision."
+        if c.horizon > 1:
+            yield "future_plan", zones(array(pair, c.horizon - 1)), (
+                f"Give exactly {c.horizon - 1} provisional setpoint objects per zone starting "
+                "next interval. Only the selected current action executes."
+            )
+    elif c.horizon > 1:
+        yield "plan", zones(array(pair, c.horizon)), (
+            f"Give exactly {c.horizon} setpoint objects per zone starting now. "
+            "Only the first executes. Later steps are provisional."
+        )
+    else:
+        yield "actions", zones(pair), "Give the current heating and cooling setpoints for each zone."
+
+
+def schema(c):
+    return _object(**{key: field for key, field, _ in _sections(c)})
+
+
+def _proposal(zone, c):
+    """Recover a unique proposed pair for audit, even if another field fails."""
+    if c.impact:
+        candidates = zone["candidates"]
+        if not isinstance(candidates, list) or zone["selected"] not in ("A", "B", "C"):
+            return None
+        matches = [item.get("action") for item in candidates
+                   if isinstance(item, dict) and item.get("id") == zone["selected"]]
+        return matches[0] if len(matches) == 1 else None
     if c.horizon > 1:
-        fields["plan"] = zones(array(pair, c.horizon))
-    return obj(**fields, justification=zones(string), coordination=string)
+        plan = zone["plan"]
+        return plan[0] if isinstance(plan, list) and plan else None
+    return zone["actions"]
 
 
 def parse(raw, c):
@@ -138,7 +172,7 @@ def parse(raw, c):
     require(isinstance(d, dict), "reply must be a JSON object")
     contract = schema(c)["properties"]
     fields = [key for key in contract if key != "coordination"]
-    result = dict(actions={}, justification={}, proposal={}, errors={}, reply_errors=[])
+    result = dict(actions={}, zone_assessments={}, proposal={}, errors={}, reply_errors=[])
     if c.horizon > 1:
         result["plan"] = {}
     if c.impact:
@@ -165,45 +199,43 @@ def parse(raw, c):
         return validate_pair([value["heating"], value["cooling"]], cfg)
 
     for z in ZONES:
-        proposed = get("actions", z)
-        # Keep recoverable proposals even when the bounds/deadband are invalid.
+        zone = {key: get(key, z) for key in fields}
+        proposed = _proposal(zone, c)
         result["proposal"][z] = (
             [proposed.get("heating"), proposed.get("cooling")]
-            if isinstance(proposed, dict) else proposed
+            if isinstance(proposed, dict) else None
         )
-        justification = get("justification", z)
-        result["justification"][z] = justification if isinstance(justification, str) else None
+        assessment = zone["zone_assessments"]
+        result["zone_assessments"][z] = assessment if isinstance(assessment, str) else None
         try:
-            for key in fields:
+            for key, value in zone.items():
                 validator = Draft202012Validator(contract[key]["properties"][z])
-                error = next(validator.iter_errors(get(key, z)), None)
+                error = next(validator.iter_errors(value), None)
                 if error:
                     # Do not embed arbitrarily long model output in a failure reason.
                     loc = ".".join(str(i) for i in error.absolute_path)
                     raise ValueError(f"{key}{'.' + loc if loc else ''}: {error.validator} validation failed")
-            pair = named_pair(proposed)
-            require(bool(justification.strip()), "empty justification")
-            if c.horizon > 1:
-                plan = [named_pair(item) for item in get("plan", z)]
-                require(pair == plan[0], "plan must begin with selected action")
+            require(bool(assessment.strip()), "empty zone assessment")
             if c.impact:
-                options = {
-                    a["id"]: named_pair(a["action"]) for a in get("candidates", z)
-                }
-                require(
-                    len(options) == 3
-                    and len(set(map(tuple, options.values()))) == 3
-                    and options.get(get("selected", z)) == pair,
-                    "invalid alternatives or selection",
-                )
+                candidates = zone["candidates"]
+                options = {a["id"]: named_pair(a["action"]) for a in candidates}
+                require(len(options) == 3 and len(set(map(tuple, options.values()))) == 3,
+                        "expected three distinct IDs and setpoint pairs")
+                require(all(v.strip() for a in candidates for k, v in a.items()
+                            if k not in ("action", "id")), "empty impact evaluation")
+                pair = options[zone["selected"]]
+                if c.horizon > 1:
+                    plan = [pair] + [named_pair(item) for item in zone["future_plan"]]
+                result["candidates"][z] = [dict(a, action=options[a["id"]]) for a in candidates]
+                result["selected"][z] = zone["selected"]
+            elif c.horizon > 1:
+                plan = [named_pair(item) for item in zone["plan"]]
+                pair = plan[0]
+            else:
+                pair = named_pair(zone["actions"])
             result["actions"][z] = pair
             if c.horizon > 1:
                 result["plan"][z] = plan
-            if c.impact:
-                result["candidates"][z] = [
-                    dict(a, action=options[a["id"]]) for a in get("candidates", z)
-                ]
-                result["selected"][z] = get("selected", z)
         except ValueError as exc:
             result["errors"][z] = str(exc)
     return result
@@ -298,7 +330,7 @@ def messages(c, step, stamp, obs, past, feedback, kg=None, insights=None):
                 "Cite only relevant IDs allowed for the zone; this applies to candidate assessments and final justification.",
                 "",
             )
-            + "Assess measurements independently first. Use applicable hypotheses and diagnostic explanations only as optional aids. Prefer measurements when evidence conflicts. Mention an evidence ID in the justification only when used."
+            + "Assess measurements independently first. Use applicable hypotheses and diagnostic explanations only as optional aids. Prefer measurements when evidence conflicts. Cite only evidence IDs used in the relevant zone assessment."
         )
     if feedback:
         data["previous_feedback"] = {
@@ -312,18 +344,7 @@ def messages(c, step, stamp, obs, past, feedback, kg=None, insights=None):
                 for zone, decision in feedback["zones"].items()
             }
         }
-    if c.impact:
-        rules.append(
-            "Compare three distinct feasible named setpoint objects A/B/C per zone tailored to present conditions. Assess qualitative effects, including uncertain interactions. Select one unchanged pair per zone jointly. No simulated alternatives."
-        )
-    if c.horizon > 1:
-        rules.append(
-            f"Plan exactly {c.horizon} named setpoint objects per zone including current action first. Later setpoints are provisional. Only index zero executes before reassessment."
-        )
-    else:
-        rules.append(
-            "Select only the current action while considering delayed effects."
-        )
+    rules.extend(f"{key}: {instruction}" for key, _, instruction in _sections(c))
     return [
         dict(role="system", content="\n".join(rules)),
         dict(
@@ -347,29 +368,41 @@ def fallback(obs, stamp):
     return result
 
 
+def setpoint_changes(active, pair):
+    """Compare each command with the pre-action readings, including on mixed steps."""
+    changes = {}
+    for key, old, new in zip(("heating", "cooling"), active, pair, strict=True):
+        if old is None:
+            changes[key] = None
+            continue
+        delta = new - old
+        direction = "unchanged" if abs(delta) <= 1e-5 else "increased" if delta > 0 else "decreased"
+        changes[key] = dict(delta_C=delta, direction=direction)
+    return changes
+
+
 def contradictions(d, obs):
     """Flag explicit direction claims only. Never gate actuation on prose."""
+    expected = {
+        "raise": "increased", "increase": "increased",
+        "lower": "decreased", "decrease": "decreased",
+        "hold": "unchanged", "maintain": "unchanged",
+    }
     flags = {}
     for z, pair in d["actions"].items():
-        for i, key in enumerate(("HSP", "CSP")):
-            old = obs["zones"][z][5 + i]
+        active = obs["zones"][z][-2:]
+        changes = setpoint_changes(active, pair)
+        for i, (key, field) in enumerate((("HSP", "heating"), ("CSP", "cooling"))):
+            old = active[i]
             if old is None:
                 continue
             for verb in re.findall(
                 r"\b(raise|lower|increase|decrease|hold|maintain) (?:the )?"
                 + key
                 + r"\b",
-                d["justification"][z],
+                d["zone_assessments"][z],
                 re.I,
             ):
-                delta = pair[i] - old
-                if (
-                    verb.lower() in ("raise", "increase")
-                    and delta <= 0
-                    or verb.lower() in ("lower", "decrease")
-                    and delta >= 0
-                    or verb.lower() in ("hold", "maintain")
-                    and abs(delta) > 1e-5
-                ):
+                if expected[verb.lower()] != changes[field]["direction"]:
                     flags[z] = f'Check "{verb} {key}" against {old:g} to {pair[i]:g}'
     return flags

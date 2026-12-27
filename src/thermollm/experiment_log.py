@@ -238,8 +238,15 @@ class Journal:
                         pass
 
     def commit(self, row):
+        from .experiment_control import setpoint_changes
+
         for z, decision in row["zone_decisions"].items():
-            decision["accepted"] = row["accepted"].get(z) if row["accepted"] else None
+            accepted = row["accepted"].get(z) if row["accepted"] else None
+            decision["accepted"] = accepted
+            decision["accepted_changes"] = (
+                setpoint_changes(row["current"]["zones"][z][-2:], accepted)
+                if accepted is not None else None
+            )
         if self.c.mode == "simulation":
             self.append("transitions.jsonl", row)
         self.rows.append(row)
