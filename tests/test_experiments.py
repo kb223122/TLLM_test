@@ -86,8 +86,27 @@ class TestExperiments(unittest.TestCase):
             self.assertEqual("physical_context" in data, i in (2, 4, 5))
             self.assertEqual("history" in data, i >= 3)
             self.assertEqual("zone_evidence" in data, i == 5)
+            if i in (2, 4, 5):
+                physical = data["physical_context"]
+                self.assertTrue(physical["baseline_envelope"])
+                audit = json.loads((exp.log.path / "retrieval.jsonl").read_text())
+                self.assertLessEqual(audit["context_bytes"], 80000)
+                self.assertLessEqual(audit["baseline_context_bytes"], audit["context_bytes"])
+                self.assertEqual(len(physical["paths"]), len(audit["selected_paths"]))
+                for path, recorded in zip(physical["paths"], audit["selected_paths"]):
+                    self.assertNotIn("priority", path)
+                    self.assertNotIn("reasons", path)
+                    self.assertEqual(path, {k: v for k, v in recorded.items() if k not in ("priority", "reasons")})
+                    self.assertIn("priority", recorded)
+                    self.assertIn("reasons", recorded)
+                instruction = "The physical context contains baseline building facts and a subset of pathway details selected from the building knowledge graph using current observations."
+                self.assertIn(instruction, request["messages"][0]["content"])
+            else:
+                self.assertFalse((exp.log.path / "retrieval.jsonl").exists())
+                self.assertNotIn("The physical context contains baseline building facts", request["messages"][0]["content"])
             prompts.append(data)
         self.assertTrue(all(x["current"] == prompts[0]["current"] for x in prompts))
+        self.assertEqual(prompts[1]["physical_context"], prompts[3]["physical_context"])
         self.assertEqual(prompts[1]["physical_context"], prompts[4]["physical_context"])
 
     def test_all_horizons(self):

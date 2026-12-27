@@ -130,16 +130,22 @@ class Experiment:
             kg = dict(
                 zone_ids=self.ids,
                 graph=ctx["graph"],
-                paths=[{k: v for k, v in p.items() if k != "priority"} for p in paths],
+                baseline_envelope=ctx["baseline_envelope"],
+                paths=[{k: v for k, v in p.items() if k not in ("priority", "reasons")} for p in paths],
             )
             self.log.append(
                 "retrieval.jsonl",
                 dict(
                     step=t,
+                    # Keep the former compact index for existing analysis scripts.
                     selected=[
                         [p["zone"], p["family"], p["anchor"], p["priority"]]
                         for p in paths
                     ],
+                    selected_paths=paths,
+                    baseline_context_bytes=result.audit["baseline_context_bytes"],
+                    context_bytes=result.audit["context_bytes"],
+                    max_context_bytes=result.audit["max_context_bytes"],
                 ),
             )
         return messages(self.c, t, stamp, obs, self.past, self.previous, kg, insights)

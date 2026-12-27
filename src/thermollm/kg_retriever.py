@@ -80,6 +80,7 @@ class KGContextRetriever:
         if not self.controlled or not set(self.controlled)<=set(self.zones):
             raise ValueError("No valid controlled zones found")
         self.global_triples = set()
+        self.baseline_envelope = {}
         self.point_maps = {z:self._point_map(g.objects(z,BRICK.hasPoint)) for z in self.zones}
         self.weather_points = {k:v for k,v in self._point_map(p for p in g.subjects(REF.hasExternalReference,None) if any(KINDS.get(leaf(t)) in WEATHER for t in g.objects(p,RDF.type))).items() if k in WEATHER}
         self.sites = {}
@@ -128,6 +129,79 @@ class KGContextRetriever:
             for layer in self._children(out,c,PHY.hasLayer,["layerIndex"]):
                 self._children(out,layer,PHY.hasMaterial,MATERIAL,True)
 
+    def _envelope_baseline(self, out, surface, glazing=False):
+        """Retain construction links and compact, traceable envelope properties.
+
+        The summary is separate from the source RDF facts. Never expose the
+        layer/material detail by default or infer glazing U/SHGC from optics.
+        """
+        g = self.graph
+
+        def single(node, predicate):
+            values = list(g.objects(node, predicate))
+            return values[0] if len(values) == 1 else None
+
+        def positive(node, predicate):
+            value = number(single(node, predicate))
+            return value if value is not None and value > 0 else None
+
+        construction = single(surface, PHY.hasConstruction)
+        if construction is None:
+            return
+        out.add((surface, PHY.hasConstruction, construction))
+        self._node(out, construction)
+        cid = identifier(construction)
+        kind = "glazing" if glazing else "opaque"
+        entry = self.baseline_envelope.setdefault(cid, {})
+        if kind in entry:
+            return
+
+        layers = list(g.objects(construction, PHY.hasLayer))
+        indices = [number(single(layer, PHY.layerIndex)) for layer in layers]
+        materials = [single(layer, PHY.hasMaterial) for layer in layers]
+        complete = (bool(layers) and None not in indices
+                    and sorted(indices) == list(range(1, len(layers) + 1))
+                    and None not in materials)
+        if glazing:
+            properties = {}
+            sources = [(construction, "construction")]
+            if complete and len(materials) == 1:
+                material = materials[0]
+                if str(single(material, PHY.objectType)) == "WindowMaterial:SimpleGlazingSystem":
+                    sources.append((material, "simple_glazing_system"))
+            for source, label in sources:
+                for predicate, key in ((PHY.input_u_factor, "u_factor_W_m2K"),
+                                       (PHY.input_solar_heat_gain_coefficient, "solar_heat_gain_coefficient")):
+                    value = number(single(source, predicate))
+                    valid = value is not None and (value > 0 if key == "u_factor_W_m2K" else 0 <= value <= 1)
+                    if key not in properties and valid:
+                        properties[key] = value
+                        properties[key + "_source"] = label
+            if properties:
+                entry[kind] = properties
+        else:
+            resistance = positive(construction, PHY.nominalResistanceM2KW)
+            method = "explicit_construction_value"
+            if resistance is None and complete:
+                terms = []
+                for material in materials:
+                    r = positive(material, PHY.nominalResistanceM2KW)
+                    if r is None:
+                        thickness = positive(material, PHY.thicknessM)
+                        conductivity = positive(material, PHY.conductivityWmK)
+                        r = thickness / conductivity if thickness and conductivity else None
+                    if r is None:
+                        break
+                    terms.append(r)
+                if len(terms) == len(materials):
+                    resistance = number(sum(terms))
+                    method = "sum_of_layer_R_or_thickness_over_conductivity_no_surface_films"
+            if resistance is not None:
+                entry[kind] = dict(nominal_resistance_m2K_W=round(resistance, 6), method=method)
+        # Missing properties are absent, not zero or guessed.
+        if not entry:
+            self.baseline_envelope.pop(cid, None)
+
     def _surface(self,s):
         out=set()
         self._node(out,s,SURFACE)
@@ -156,7 +230,9 @@ class KGContextRetriever:
             for b in g.subjects(BRICK.hasPart,z):
                 base.add((b,BRICK.hasPart,z)); self._node(base,b)
             for s in self._children(base,z,PHY.hasSurface,["surfaceType","boundaryCondition","areaM2","apertureAreaM2","azimuthDeg","tiltDeg"]):
-                for a in self._children(base,s,PHY.hasAperture,["areaM2","azimuthDeg","tiltDeg","surfaceMultiplier"]): pass
+                self._envelope_baseline(base, s)
+                for a in self._children(base,s,PHY.hasAperture,["areaM2","azimuthDeg","tiltDeg","surfaceMultiplier"]):
+                    self._envelope_baseline(base, a, glazing=True)
                 boundary=str(g.value(s,PHY.boundaryCondition))
                 if z not in self.controlled: continue
                 detail=self._surface(s)
@@ -255,10 +331,11 @@ class KGContextRetriever:
                  "active_site":identifier(site) if site else None,
                  "controlled_zones":[identifier(z) for z in self.controlled],
                  "observations":{"weather_and_system":weather,"zones":{identifier(z):obs[z] for z in self.zones}},
-                 "graph":static,"selected_paths":[],
+                 "graph":static,"baseline_envelope":self.baseline_envelope,"selected_paths":[],
                  "interpretation":"Facts are static model metadata; observations are pre-action current values. HVAC energy is preceding-interval system energy. Scores are retrieval priorities, not causal estimates or predictions. An omitted path is not evidence of absence. Unknown values are null. No forecast or history is used."}
-        if len(dumps(context).encode())>cfg.max_context_bytes:
-            raise ContextBudgetError("Mandatory topology exceeds max_context_bytes; increase budget")
+        baseline_bytes = len(dumps(context).encode())
+        if baseline_bytes > cfg.max_context_bytes:
+            raise ContextBudgetError("Mandatory building baseline exceeds max_context_bytes; increase budget")
         ranked={}
         for z in targets:
             rows=[]
@@ -300,7 +377,7 @@ class KGContextRetriever:
         audit={"uri_map":uri_map,"point_bindings":point_bindings,"candidate_counts":{identifier(z):len(ranked[z]) for z in targets},
                "candidate_decisions":audit_rows,"selected_count":sum(selected.values()),
                "source_triples":len(self.graph),"retrieved_triples":len(triples),
-               "context_bytes":len(prompt.encode()),"max_context_bytes":cfg.max_context_bytes,
+               "context_bytes":len(prompt.encode()),"baseline_context_bytes":baseline_bytes,"max_context_bytes":cfg.max_context_bytes,
                "active_weather":weather_name,"focus_zones":[identifier(z) for z in targets],"config":vars(cfg)}
         return RetrievalResult(context,prompt,audit,frozenset(triples))
 

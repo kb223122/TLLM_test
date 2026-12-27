@@ -66,10 +66,63 @@ Edit defaults in `experiment_config.py` or override them in the shell. Use 0/1 f
 
 1. The launcher chooses an arm. `experiment.py` reads settings, creates a journal, constructs only required context providers and runs the selected mode. Simulator setup validates variable names, actuator order, time and weather. Each step checks the simulator clock and time index. If reset already consumed 15 minutes, the first decision occurs at 00:15 and the reported expected number of controlled transitions decreases by one. Compare identical observation windows. A truncated or unconfirmed step cannot count as completed.
 2. `experiment_control.py` maps current measurements to ordered columns shared by all arms. Outdoor temperature, RH, direct radiation, wind and preceding system electricity are distinct from each zone's current air temperature, RH, people, occupied PMV, damper and active setpoints. Missing readings stay null. The history table joins each earlier pre-action row to the reported command for the following interval. No forecast, future row or tentative plan is fed back.
-3. E2/E4/E5 load the enriched RDF graph once. `kg_retriever.py` uses current observations, site and timestamp to select physical pathways. The control prompt receives the selected graph and signals in neutral order. Selection scores remain in the audit file. E5 uses `RevisedRuntime.update_evidence` to run the prospective verifier and conditionally call the hypothesis generator and diagnostician. Only E5 adds the evidence bundle. Archived similar transitions are excluded from the final prompt to preserve the common raw history window.
+3. E2/E4/E5 load the enriched RDF graph once. `kg_retriever.py` creates the common building baseline and uses current observations, site and timestamp to select physical pathways. The control prompt receives the baseline, selected graph facts and signals in neutral zone/family/anchor order; selection scores and reasons are audit only. E5 uses `RevisedRuntime.update_evidence` with the same retriever to run the prospective verifier and conditionally call the hypothesis generator and diagnostician. Only E5 adds the evidence bundle; auxiliary hypothesis and diagnostic explanations remain available. Archived similar transitions are excluded from the final prompt to preserve the common raw history window.
 4. `experiment_prompt.md` defines the shared objective. The message builder adds instructions for available inputs and switches. E5 reads the evidence glossary in `control_prompt.md`. The strict API schema requires exact zone keys, actions, short justifications and coordination. Each output setpoint is a named object, e.g. `{"heating":12,"cooling":26}`, with heating 12–23.25°C and cooling 23.25–30°C. Impact mode uses this object for all three candidates per zone; multi-step mode uses it for each plan step. The schema description and prompt require cooling minus heating ≥0.25°C; the cross-field gap is enforced by Python, as separate numeric bounds alone cannot enforce it. Python validates each zone independently, including candidate uniqueness/selection, plan length/first action and nonblank justification, then converts accepted objects to internal `[HSP,CSP]` pairs. Raw replies retain the named objects. Auxiliary schemas are unchanged. Direction checks cover explicit raise/lower/hold claims only and never trigger fallback.
 5. An unreadable, incomplete or unavailable reply triggers all-zone rule-based fallback (fatal API configuration/authentication errors still stop the run). A readable reply with an invalid or missing zone action, justification, candidate or plan triggers fallback only for that zone. A malformed shared coordination summary or extraneous keys are recorded as reply-level errors without discarding independently valid zones. The shared rule-based controller relaxes unoccupied zones and uses seasonal comfort bounds and PMV correction elsewhere. Unknown occupancy uses conservative seasonal bounds. The joint command is validated again before actuation. Each zone record stores source, reason, recoverable proposal, justification, submitted pair, simulator-reported pair and consistency flag. The two optional feedback switches independently select LLM and fallback zones; historical feedback from older traces is projected from its step-wide source. A mixed step retains validated LLM actions in unaffected zones.
 6. Only the first action goes to Sinergym in alternating HSP/CSP order. The vendored environment echoes the command in info["action"]. A confirmed transition and 1e-5 °C tolerance are required to count a matching command. Compare subsequent thermostat observations separately. Neither field measures delivered heat. Power in W times 0.25 h divided by 1000 estimates system kWh assuming interval-average demand. Check against an interval meter before making billing claims.
+
+## Common direct KG baseline (E2, E4, E5)
+
+| Always included | Condition-selected details |
+|---|---|
+| Building orientation and coordinate system, zone role, area, volume, height, centroid and exterior areas | Solar/envelope pathways with detailed surface properties |
+| Surface and aperture type/boundary (where present), area, azimuth, tilt and construction links | Construction layer order, material properties and shading geometry |
+| Zone adjacency, interface area, directional links and upstream Brick equipment connections | Detailed interzone, internal gains, infiltration, ventilation, HVAC equipment and sizing packets |
+| Active weather-site metadata, compact envelope summary | Other pathway-specific facts and signals |
+
+`physical_context.graph` is the union of the baseline RDF triples and selected packet triples, deduplicated by the retriever. `physical_context.baseline_envelope` provides compact summaries keyed by construction node ID. Opaque nominal resistance uses an explicit construction resistance if available, otherwise sums each complete layer's explicit nominal resistance or thickness/conductivity. This static derived quantity excludes inside/outside surface films and is neither a calibrated effective resistance nor a heat-flow estimate. Glazing U-factor and SHGC are included only when directly provided as assembly metadata or by a single simple-glazing system; absent quantities are omitted. The current five-zone KG has detailed glazing layers but no explicit assembly U-factor or SHGC; neither is inferred from glass conductivity or solar transmittance.
+
+The baseline, observations, active site, selected records and additional facts share the existing 80,000-byte retrieval budget; the five-packet cap per zone and scoring rules are unchanged. The larger baseline can reduce how many ranked packets fit. E2/E4/E5 use the same context for a matched observation and timestamp; E1 and E3 do not receive it. Closed-loop trajectories may of course differ. Control instructions explicitly distinguish pathway selection from causality and omission from absence. For auxiliary generation/diagnosis the existing explanations and retrieval behavior are retained.
+
+### Actual generated excerpt (Arizona, June 1, 10:00, step 40)
+
+Excerpt from the E2 dry-run request (other fields omitted):
+
+```json
+{
+  "graph": {
+    "facts": {
+      "n_d1a8634e89c6": {"rdfs:label":"FRONT-1","phys:areaM2":73.2,"phys:azimuthDeg":210.0,"phys:boundaryCondition":"Outdoors"},
+      "n_b71b68f10a6c": {"rdfs:label":"WALL-1"}
+    },
+    "relationships": [["n_d1a8634e89c6","phys:hasConstruction","n_b71b68f10a6c"]]
+  },
+  "baseline_envelope": {
+    "n_b71b68f10a6c": {
+      "opaque": {"nominal_resistance_m2K_W":2.451246,"method":"sum_of_layer_R_or_thickness_over_conductivity_no_surface_films"}
+    }
+  },
+  "paths": [
+    {"zone":"n_e9e0829cbdd2","family":"envelope","anchor":"n_d1a8634e89c6","signals":{"outdoor_minus_zone_C":5.319299999999998}}
+  ]
+}
+```
+
+Matching selected pathway excerpt in `retrieval.jsonl` (other selected paths omitted; the existing compact `selected` index also remains):
+
+```json
+{
+  "step":40,
+  "baseline_context_bytes":47106,
+  "context_bytes":79855,
+  "max_context_bytes":80000,
+  "selected_paths":[
+    {"zone":"n_e9e0829cbdd2","family":"envelope","anchor":"n_d1a8634e89c6","priority":5.5319,"signals":{"outdoor_minus_zone_C":5.319299999999998},"reasons":["current outdoor/zone temperature difference"]}
+  ]
+}
+```
+
+The baseline consumes 47,106 bytes including observations and metadata; the final retrieval uses 79,855 bytes with 18 selected packets. This is a deterministic offline example, not a live control result.
 
 ## Replay and comparison
 

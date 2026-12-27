@@ -246,7 +246,7 @@ def messages(c, step, stamp, obs, past, feedback, kg=None, insights=None):
     if c.arm in ("E2", "E4", "E5"):
         data["physical_context"] = kg
         rules.append(
-            "Use retrieved geometry, solar exposure, materials, neighboring zones and equipment to assess plausible loads. Selection and order do not establish causal importance or measured heat transfer."
+            "The physical context contains baseline building facts and a subset of pathway details selected from the building knowledge graph using current observations. Use the supplied facts to assess plausible loads. A pathway’s inclusion does not establish causality, and its omission does not establish absence."
         )
     if c.arm in ("E3", "E4", "E5"):
         data["history"] = dict(

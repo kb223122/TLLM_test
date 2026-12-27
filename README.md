@@ -6,6 +6,8 @@ See [EXPERIMENTS.md](EXPERIMENTS.md) for current launchers, configuration, promp
 
 The matched E1–E5 controller uses strict named heating/cooling outputs and a zone-level fallback policy. Valid zones keep their LLM actions when another zone fails validation. The runner checks the assembled command's bounds and 0.25°C deadband, records per-zone proposals and simulator-reported actions, and distinguishes mixed, all-fallback and zone fallback rates. See [EXPERIMENTS.md](EXPERIMENTS.md) for contracts and metric definitions.
 
+E2, E4 and E5 share the same compact building baseline and condition-selected direct KG context. The baseline includes geometry, adjacency, upstream HVAC connections and available envelope properties, including nominal opaque resistance. Retrieval priorities and reasons are logged but omitted from the final control paths. See [EXPERIMENTS.md](EXPERIMENTS.md#common-direct-kg-baseline-e2-e4-e5) for the exact context and audit example.
+
 ThermoLLM is an LLM-based controller for five-zone HVAC control. This repository contains the controller, baseline implementations, shared evaluation utilities, and the custom Sinergym source and environment files used in the paper.
 
 <img width="50%" alt="image" src="https://github.com/user-attachments/assets/014fc5bc-f7da-4a32-9e71-6117484a00c2" />

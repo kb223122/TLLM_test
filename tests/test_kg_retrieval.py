@@ -2,6 +2,7 @@ import json
 import unittest
 from pathlib import Path
 from datetime import datetime
+from rdflib import Graph, Literal
 from rdflib.namespace import RDFS
 from src.thermollm.kg_retriever import KGContextRetriever, ContextBudgetError, PHY, BRICK
 from src.thermollm.kg_context_formatter import identifier, dumps
@@ -78,6 +79,44 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(len(result.context["controlled_zones"]),5)
         tiny=KGContextRetriever(self.r.graph,RetrievalConfig(max_context_bytes=100))
         with self.assertRaises(ContextBudgetError): tiny.retrieve(self.obs,AZ,TIME)
+
+    def test_baseline_envelope_without_ranked_paths(self):
+        cfg = RetrievalConfig(max_packets_per_zone=0)
+        baseline = self.r.retrieve(self.obs, AZ, TIME, config=cfg)
+        summary = baseline.context["baseline_envelope"]
+        self.assertEqual(summary, self.result.context["baseline_envelope"])
+        self.assertEqual(baseline.audit["context_bytes"], baseline.audit["baseline_context_bytes"])
+        self.assertEqual(baseline.context["selected_paths"], [])
+        self.assertFalse(any(p in (PHY.hasLayer, PHY.hasMaterial, PHY.hasShadingSurface) for _,p,_ in baseline.triples))
+        g = self.r.graph
+        ids = {str(g.value(c, RDFS.label)): identifier(c) for c in g.objects(None, PHY.hasConstruction)}
+        self.assertAlmostEqual(summary[ids["WALL-1"]]["opaque"]["nominal_resistance_m2K_W"], 2.451246, places=6)
+        self.assertAlmostEqual(summary[ids["ROOF-1"]]["opaque"]["nominal_resistance_m2K_W"], 3.546580, places=6)
+        self.assertNotIn(ids["Dbl Clr 3mm/13mm Air"], summary)
+        self.assertNotIn(ids["Sgl Grey 3mm"], summary)
+        for con in summary:
+            self.assertIn(con, baseline.context["graph"]["facts"])
+        from collections import Counter
+        self.assertTrue(all(n <= 5 for n in Counter(p["zone"] for p in self.result.context["selected_paths"]).values()))
+
+    def test_explicit_window_fields_and_missing_layer(self):
+        graph = Graph()
+        for triple in self.r.graph:
+            graph.add(triple)
+        wall = next(graph.subjects(RDFS.label, Literal("WALL-1")))
+        roof = next(graph.subjects(RDFS.label, Literal("ROOF-1")))
+        glazing = next(graph.subjects(RDFS.label, Literal("Sgl Grey 3mm")))
+        # Synthetic explicit assembly metadata, not a claim about the real model.
+        graph.add((glazing, PHY.input_u_factor, Literal(2.0)))
+        graph.add((glazing, PHY.input_solar_heat_gain_coefficient, Literal(0.45)))
+        layer = next(graph.objects(wall, PHY.hasLayer))
+        graph.remove((layer, PHY.hasMaterial, None))
+        r = KGContextRetriever(graph)
+        e = r.baseline_envelope
+        self.assertNotIn(identifier(wall), e)
+        self.assertIn(identifier(roof), e)
+        self.assertEqual(e[identifier(glazing)]["glazing"]["u_factor_W_m2K"], 2.0)
+        self.assertEqual(e[identifier(glazing)]["glazing"]["solar_heat_gain_coefficient"], 0.45)
 
     def test_solar_orientation(self):
         morning=solar_vector(datetime(1991,6,1,9),32,-110,-7)
